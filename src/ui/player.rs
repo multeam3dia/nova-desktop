@@ -44,6 +44,7 @@ pub struct PlayerState {
     pub resolve_rx: Option<Receiver<(u64, Result<Stream, String>)>>,
     pub handle: Option<PlayerHandle>,
     pub backend: Option<Backend>,
+    pub embedded: bool,
     pub resume_ms: i64,
     pub last_save_ms: i64,
     pub ended: bool,
@@ -62,6 +63,7 @@ impl PlayerState {
             resolve_rx: None,
             handle: None,
             backend: None,
+            embedded: false,
             resume_ms: 0,
             last_save_ms: 0,
             ended: false,
@@ -352,12 +354,14 @@ impl App {
                             subtitle_position: &settings.subtitle_position,
                             night_audio: settings.night_audio,
                         };
-                        match player::launch(&req) {
+                        match player::launch(&req, self.window_handle) {
                             Ok(handle) => {
                                 let p = self.player.as_mut().unwrap();
                                 p.status = PlayStatus::Ready { stream };
                                 p.resume_ms = resume_ms;
                                 p.backend = Some(handle.backend());
+                                p.embedded =
+                                    handle.backend() == Backend::Mpv && self.window_handle.is_some();
                                 p.handle = Some(handle);
                                 p.last_save_ms = now_ms();
                                 p.ended = false;
@@ -398,13 +402,14 @@ impl App {
             match p.handle.as_mut() {
                 Some(h) if h.backend() != Backend::System => {
                     let running = h.is_running();
+                    let ended = h.ended();
                     let progress = h.read_progress();
-                    Some((running, progress))
+                    Some((running, ended, progress))
                 }
                 _ => None,
             }
         };
-        if let Some((running, progress)) = player_state {
+        if let Some((running, ended, progress)) = player_state {
             // Solange der Player läuft, regelmäßig nachsehen (Fortschritt, Ende).
             ctx.request_repaint_after(Duration::from_millis(500));
             if let Some((pos, dur)) = progress {
@@ -412,7 +417,7 @@ impl App {
                     self.save_progress_throttled(pos, dur);
                 }
             }
-            if !running {
+            if !running || ended {
                 let args = self.player.as_ref().unwrap().args.clone();
                 let final_progress = self
                     .player
@@ -541,7 +546,26 @@ impl App {
                     ui.add_space(8.0);
 
                     if backend != Backend::System {
-                        if p.ended && p.next_up.is_none() && p.next_rx.is_none() {
+                        if p.embedded && !p.ended && p.next_up.is_none() {
+                            // Eingebettet: mpv zeichnet in diesem Fenster, die
+                            // Player-Seite liegt darunter. Nur die Steuerung
+                            // für das Ende der Folge zeigen.
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add(crate::theme::tonal_button("Andere Quelle versuchen"))
+                                    .clicked()
+                                {
+                                    retry_source = true;
+                                }
+                                if ui
+                                    .add(crate::theme::tonal_button("Als gesehen markieren"))
+                                    .clicked()
+                                {
+                                    mark_seen = true;
+                                }
+                            });
+                        } else if p.ended && p.next_up.is_none() && p.next_rx.is_none() {
                             ui.label(
                                 RichText::new("Wiedergabe beendet.").size(16.0).color(TEXT),
                             );
@@ -555,10 +579,12 @@ impl App {
                         } else if p.ended && p.next_up.is_none() && p.next_rx.is_some() {
                             widgets::hint(ui, "Nächste Folge wird gesucht …");
                         } else if !p.ended && p.next_up.is_none() {
-                            widgets::hint(
-                                ui,
-                                "Der Player läuft in einem eigenen Fenster. Schließe ihn dort, um zurückzukehren; danach geht es hier weiter.",
-                            );
+                            let text = if p.embedded {
+                                "Wiedergabe läuft eingebettet in diesem Fenster."
+                            } else {
+                                "Der Player läuft in einem eigenen Fenster. Schließe ihn dort, um zurückzukehren; danach geht es hier weiter."
+                            };
+                            widgets::hint(ui, text);
                         }
                     }
 

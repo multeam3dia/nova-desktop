@@ -188,6 +188,7 @@ pub struct PlayerHandle {
     child: Child,
     status: Option<ExitStatus>,
     progress_file: Option<PathBuf>,
+    end_file: Option<PathBuf>,
     temp_dir: Option<PathBuf>,
 }
 
@@ -218,6 +219,12 @@ impl PlayerHandle {
         parse_progress(&text)
     }
 
+    /// True, wenn mpv das Ende der Datei gemeldet hat (auch wenn das
+    /// eingebettete Fenster noch offen ist).
+    pub fn ended(&self) -> bool {
+        self.end_file.as_ref().map(|p| p.exists()).unwrap_or(false)
+    }
+
     /// Beendet den Player, falls er noch läuft.
     pub fn kill(&mut self) {
         if self.status.is_none() {
@@ -237,10 +244,12 @@ impl Drop for PlayerHandle {
 }
 
 /// Startet den Player. Fehler kommen als kurzer deutscher Text ohne Link.
-pub fn launch(req: &PlayerRequest) -> Result<PlayerHandle, String> {
+/// Mit `wid` läuft mpv eingebettet in diesem Fenster; VLC und das
+/// Standard-Programm öffnen immer ein eigenes Fenster.
+pub fn launch(req: &PlayerRequest, wid: Option<u64>) -> Result<PlayerHandle, String> {
     let backend = detect_backend();
     match backend {
-        Backend::Mpv => launch_mpv(req),
+        Backend::Mpv => launch_mpv_in(req, wid),
         Backend::Vlc => launch_vlc(req),
         Backend::System => launch_system(req),
     }
@@ -250,11 +259,14 @@ fn start_error() -> String {
     "Der Player konnte nicht gestartet werden.".to_string()
 }
 
-fn launch_mpv(req: &PlayerRequest) -> Result<PlayerHandle, String> {
+/// Startet mpv. Mit `wid` (Fenster-Handle) läuft das Bild eingebettet in
+/// diesem Fenster, ohne `wid` in einem eigenen Fenster.
+fn launch_mpv_in(req: &PlayerRequest, wid: Option<u64>) -> Result<PlayerHandle, String> {
     let program = find_mpv().ok_or_else(start_error)?;
     let temp_dir = make_temp_dir().map_err(|_| start_error())?;
     let script_path = temp_dir.join("progress.lua");
     let progress_path = temp_dir.join("progress.txt");
+    let end_path = temp_dir.join("ended.txt");
 
     let written = fs::write(&script_path, lua_script()).is_ok();
     if !written {
@@ -262,13 +274,14 @@ fn launch_mpv(req: &PlayerRequest) -> Result<PlayerHandle, String> {
         return Err(start_error());
     }
 
-    let args = build_mpv_args(req, &script_path, &progress_path);
+    let args = build_mpv_args(req, &script_path, &progress_path, &end_path, wid);
     match spawn_process(program.as_os_str(), &args) {
         Ok(child) => Ok(PlayerHandle {
             backend: Backend::Mpv,
             child,
             status: None,
             progress_file: Some(progress_path),
+            end_file: Some(end_path),
             temp_dir: Some(temp_dir),
         }),
         Err(_) => {
@@ -287,6 +300,7 @@ fn launch_vlc(req: &PlayerRequest) -> Result<PlayerHandle, String> {
             child,
             status: None,
             progress_file: None,
+            end_file: None,
             temp_dir: None,
         }),
         Err(_) => Err(start_error()),
@@ -316,6 +330,7 @@ fn launch_system(req: &PlayerRequest) -> Result<PlayerHandle, String> {
             child,
             status: None,
             progress_file: None,
+            end_file: None,
             temp_dir: None,
         }),
         Err(_) => Err(start_error()),
@@ -375,9 +390,25 @@ fn title_of(req: &PlayerRequest) -> String {
     }
 }
 
-fn build_mpv_args(req: &PlayerRequest, script_path: &Path, progress_path: &Path) -> Vec<String> {
+fn build_mpv_args(
+    req: &PlayerRequest,
+    script_path: &Path,
+    progress_path: &Path,
+    end_path: &Path,
+    wid: Option<u64>,
+) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
-    args.push("--force-window=yes".to_string());
+    match wid {
+        Some(handle) => {
+            args.push(format!("--wid={handle}"));
+            args.push("--force-window=no".to_string());
+            args.push("--input-default-bindings=no".to_string());
+            args.push("--osc=no".to_string());
+        }
+        None => {
+            args.push("--force-window=yes".to_string());
+        }
+    }
     args.push("--keep-open=no".to_string());
     args.push(format!("--title={}", title_of(req)));
     args.push(format!("--user-agent={UA}"));
@@ -406,8 +437,9 @@ fn build_mpv_args(req: &PlayerRequest, script_path: &Path, progress_path: &Path)
 
     args.push(format!("--script={}", script_path.display()));
     args.push(format!(
-        "--script-opts=nova_out={}",
-        progress_path.display()
+        "--script-opts=nova_out={},nova_end={}",
+        progress_path.display(),
+        end_path.display()
     ));
 
     args.push(format!("--sub-font-size={}", map_sub_font_size(req.subtitle_size)));
@@ -468,6 +500,15 @@ fn build_vlc_args(req: &PlayerRequest) -> Vec<String> {
 fn lua_script() -> &'static str {
     r#"-- Nova: schreibt den Fortschritt in eine Datei.
 local out = mp.get_opt("nova_out")
+local ended = mp.get_opt("nova_end")
+local function mark_end()
+  if not ended then return end
+  local f = io.open(ended, "w")
+  if f then
+    f:write("1")
+    f:close()
+  end
+end
 local function write()
   if not out then return end
   local pos = mp.get_property_number("time-pos")
@@ -481,7 +522,10 @@ local function write()
   end
 end
 mp.register_event("file-loaded", write)
-mp.register_event("end-file", write)
+mp.register_event("end-file", function()
+  write()
+  mark_end()
+end)
 mp.add_periodic_timer(1, write)
 "#
 }
@@ -518,9 +562,9 @@ mod tests {
         let s = stream();
         let script = Path::new("/tmp/x/progress.lua");
         let progress = Path::new("/tmp/x/progress.txt");
-        let early = build_mpv_args(&req(&s, 5000), script, progress);
+        let early = build_mpv_args(&req(&s, 5000), script, progress, Path::new("/tmp/x/ended.txt"), None);
         assert!(early.iter().all(|a| !a.starts_with("--start=")));
-        let later = build_mpv_args(&req(&s, 9500), script, progress);
+        let later = build_mpv_args(&req(&s, 9500), script, progress, Path::new("/tmp/x/ended.txt"), None);
         assert!(later.iter().any(|a| a == "--start=9.500"));
         let vlc_early = build_vlc_args(&req(&s, 5000));
         assert!(vlc_early.iter().all(|a| !a.starts_with("--start-time=")));
@@ -534,7 +578,7 @@ mod tests {
         s.headers
             .insert("X-Test".to_string(), "wert".to_string());
         let r = req(&s, 0);
-        let args = build_mpv_args(&r, Path::new("s"), Path::new("p"));
+        let args = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(args.iter().any(|a| a == "--referrer=https://example.test/page"));
         assert!(args.iter().any(|a| a == "--http-header-fields=X-Test: wert"));
         assert!(args.iter().any(|a| *a == format!("--user-agent={UA}")));
@@ -542,7 +586,7 @@ mod tests {
 
         let mut no_ref = stream();
         no_ref.referer = None;
-        let args = build_mpv_args(&req(&no_ref, 0), Path::new("s"), Path::new("p"));
+        let args = build_mpv_args(&req(&no_ref, 0), Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(args.iter().all(|a| !a.starts_with("--referrer=")));
         assert!(args.iter().all(|a| !a.starts_with("--http-header-fields=")));
     }
@@ -560,7 +604,7 @@ mod tests {
         r.subtitle_background = false;
         r.subtitle_outline = false;
         r.subtitle_position = "Mitte";
-        let args = build_mpv_args(&r, Path::new("s"), Path::new("p"));
+        let args = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(args.iter().any(|a| a == "--sub-back-color=0.0/0.0/0.0/0.0"));
         assert!(args.iter().any(|a| a == "--sub-border-size=0"));
         assert!(args.iter().any(|a| a == "--sub-border-color=0.0/0.0/0.0/0.0"));
@@ -572,10 +616,10 @@ mod tests {
     fn night_audio_adds_filter() {
         let s = stream();
         let mut r = req(&s, 0);
-        let plain = build_mpv_args(&r, Path::new("s"), Path::new("p"));
+        let plain = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(plain.iter().all(|a| !a.starts_with("--af=")));
         r.night_audio = true;
-        let loud = build_mpv_args(&r, Path::new("s"), Path::new("p"));
+        let loud = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(loud.iter().any(|a| a == "--af=dynaudnorm"));
     }
 
@@ -587,16 +631,32 @@ mod tests {
             &r,
             Path::new("/tmp/nova/progress.lua"),
             Path::new("/tmp/nova/progress.txt"),
+            Path::new("/tmp/nova/ended.txt"),
+            None,
         );
         assert!(args
             .iter()
             .any(|a| a == "--script=/tmp/nova/progress.lua"));
         assert!(args
             .iter()
-            .any(|a| a == "--script-opts=nova_out=/tmp/nova/progress.txt"));
+            .any(|a| a == "--script-opts=nova_out=/tmp/nova/progress.txt,nova_end=/tmp/nova/ended.txt"));
         let lua = lua_script();
         assert!(lua.contains("nova_out"));
+        assert!(lua.contains("nova_end"));
         assert!(lua.contains("add_periodic_timer"));
+    }
+
+    #[test]
+    fn embedded_mpv_uses_window_handle() {
+        let s = stream();
+        let r = req(&s,0);
+        let embedded = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), Some(12345));
+        assert!(embedded.iter().any(|a| a == "--wid=12345"));
+        assert!(embedded.iter().any(|a| a == "--force-window=no"));
+        assert!(embedded.iter().any(|a| a == "--osc=no"));
+        let own = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
+        assert!(own.iter().any(|a| a == "--force-window=yes"));
+        assert!(own.iter().all(|a| !a.starts_with("--wid=")));
     }
 
     #[test]

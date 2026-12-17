@@ -78,6 +78,8 @@ pub struct App {
     pub player: Option<PlayerState>,
     pub start_checked: HashSet<String>,
     pub check_rx: Option<Receiver<(String, i32)>>,
+    /// Natives Fenster-Handle (Windows: HWND), damit mpv eingebettet laufen kann.
+    pub window_handle: Option<u64>,
 }
 
 impl App {
@@ -110,6 +112,7 @@ impl App {
             player: None,
             start_checked: HashSet::new(),
             check_rx: None,
+            window_handle: None,
         }
     }
 
@@ -359,6 +362,16 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            use raw_window_handle::HasWindowHandle;
+            if self.window_handle.is_none() {
+                self.window_handle = _frame
+                    .window_handle()
+                    .ok()
+                    .map(|h| h.as_raw().window_handle().get());
+            }
+        }
         self.new_episodes_tick(ctx);
         self.player_tick(ctx);
         self.posters.poll(ctx);

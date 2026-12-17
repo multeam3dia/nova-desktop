@@ -1655,6 +1655,7 @@ dependencies = [
  "dirs",
  "eframe",
  "image",
+ "raw-window-handle",
  "regex",
  "scraper",
  "serde",
