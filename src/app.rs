@@ -364,12 +364,12 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(windows)]
         {
-            use raw_window_handle::HasWindowHandle;
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if self.window_handle.is_none() {
-                self.window_handle = _frame
-                    .window_handle()
-                    .ok()
-                    .map(|h| h.as_raw().window_handle().get());
+                self.window_handle = _frame.window_handle().ok().and_then(|h| match h.as_raw() {
+                    RawWindowHandle::Win32(win) => Some(win.hwnd.get() as u64),
+                    _ => None,
+                });
             }
         }
         self.new_episodes_tick(ctx);
