@@ -463,8 +463,11 @@ fn build_mpv_args(
         Some(handle) => {
             args.push(format!("--wid={handle}"));
             args.push("--force-window=no".to_string());
-            args.push("--input-default-bindings=no".to_string());
-            args.push("--osc=no".to_string());
+            // Das eingebettete Bild liegt über dem Nova-Fenster. Deshalb
+            // braucht mpv seine eigene Steuerung und seine Tastenbelegung:
+            // Maus für die Leiste, Leertaste Pause, Pfeile spulen, q beendet.
+            args.push("--osc=yes".to_string());
+            args.push("--input-default-bindings=yes".to_string());
         }
         None => {
             args.push("--force-window=yes".to_string());
@@ -714,7 +717,9 @@ mod tests {
         let embedded = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), Some(12345));
         assert!(embedded.iter().any(|a| a == "--wid=12345"));
         assert!(embedded.iter().any(|a| a == "--force-window=no"));
-        assert!(embedded.iter().any(|a| a == "--osc=no"));
+        assert!(embedded.iter().any(|a| a == "--osc=yes"));
+        assert!(embedded.iter().any(|a| a == "--input-default-bindings=yes"));
+        assert!(embedded.iter().all(|a| a != "--input-default-bindings=no"));
         let own = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(own.iter().any(|a| a == "--force-window=yes"));
         assert!(own.iter().all(|a| !a.starts_with("--wid=")));
