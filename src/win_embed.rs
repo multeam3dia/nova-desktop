@@ -1,129 +1,11 @@
-//! Windows: Eingaben an das eingebettete mpv-Fenster weiterleiten.
-//!
-//! mpv legt sein Videofenster beim Einbetten als Kindfenster an und bekommt
-//! dann keine Maus- oder Tastatureingaben. Nova fängt die Eingaben mit egui
-//! ab und schickt sie als Windows-Nachrichten an das mpv-Fenster. So
-//! funktionieren Steuerleiste, Pause, Spulen und Beenden mit `q` oder `Esc`.
-
-use eframe::egui::{self, Key};
-
-#[cfg(windows)]
-const WM_MOUSEMOVE: u32 = 0x0200;
-#[cfg(windows)]
-const WM_LBUTTONDOWN: u32 = 0x0201;
-#[cfg(windows)]
-const WM_LBUTTONUP: u32 = 0x0202;
-#[cfg(windows)]
-const WM_RBUTTONDOWN: u32 = 0x0204;
-#[cfg(windows)]
-const WM_RBUTTONUP: u32 = 0x0205;
-#[cfg(windows)]
-const WM_MBUTTONDOWN: u32 = 0x0207;
-#[cfg(windows)]
-const WM_MBUTTONUP: u32 = 0x0208;
-#[cfg(windows)]
-const WM_MOUSEWHEEL: u32 = 0x020A;
-#[cfg(windows)]
-const WM_KEYDOWN: u32 = 0x0100;
-#[cfg(windows)]
-const WM_KEYUP: u32 = 0x0101;
-
-#[cfg(windows)]
-const MK_LBUTTON: usize = 0x0001;
-#[cfg(windows)]
-const MK_RBUTTON: usize = 0x0002;
-#[cfg(windows)]
-const MK_MBUTTON: usize = 0x0010;
-
-/// Virtueller Tastencode (VK_*) für die Tasten, die mpv braucht.
-pub fn vk_for(key: Key) -> Option<u32> {
-    use Key::*;
-    Some(match key {
-        ArrowLeft => 0x25,
-        ArrowUp => 0x26,
-        ArrowRight => 0x27,
-        ArrowDown => 0x28,
-        Escape => 0x1B,
-        Tab => 0x09,
-        Backspace => 0x08,
-        Enter => 0x0D,
-        Space => 0x20,
-        Insert => 0x2D,
-        Delete => 0x2E,
-        Home => 0x24,
-        End => 0x23,
-        PageUp => 0x21,
-        PageDown => 0x22,
-        Num0 => 0x30,
-        Num1 => 0x31,
-        Num2 => 0x32,
-        Num3 => 0x33,
-        Num4 => 0x34,
-        Num5 => 0x35,
-        Num6 => 0x36,
-        Num7 => 0x37,
-        Num8 => 0x38,
-        Num9 => 0x39,
-        A => 0x41,
-        B => 0x42,
-        C => 0x43,
-        D => 0x44,
-        E => 0x45,
-        F => 0x46,
-        G => 0x47,
-        H => 0x48,
-        I => 0x49,
-        J => 0x4A,
-        K => 0x4B,
-        L => 0x4C,
-        M => 0x4D,
-        N => 0x4E,
-        O => 0x4F,
-        P => 0x50,
-        Q => 0x51,
-        R => 0x52,
-        S => 0x53,
-        T => 0x54,
-        U => 0x55,
-        V => 0x56,
-        W => 0x57,
-        X => 0x58,
-        Y => 0x59,
-        Z => 0x5A,
-        F1 => 0x70,
-        F2 => 0x71,
-        F3 => 0x72,
-        F4 => 0x73,
-        F5 => 0x74,
-        F6 => 0x75,
-        F7 => 0x76,
-        F8 => 0x77,
-        F9 => 0x78,
-        F10 => 0x79,
-        F11 => 0x7A,
-        F12 => 0x7B,
-        _ => return None,
-    })
-}
-
-#[cfg(any(windows, test))]
-fn lparam_xy(pos: egui::Pos2, ppp: f32) -> isize {
-    let x = (pos.x * ppp).round() as i32;
-    let y = (pos.y * ppp).round() as i32;
-    ((((y & 0xffff) << 16) | (x & 0xffff)) as u32) as isize
-}
+//! Windows: Fenster-Handle des eingebetteten mpv-Videofensters finden und
+//! seine Größe setzen, damit unten Platz für Novas Steuerleiste bleibt.
 
 #[cfg(windows)]
 mod ffi {
     use std::ffi::c_void;
 
     pub type Hwnd = *mut c_void;
-
-    #[repr(C)]
-    pub struct Point {
-        pub x: i32,
-        pub y: i32,
-    }
 
     #[link(name = "user32")]
     unsafe extern "system" {
@@ -135,11 +17,34 @@ mod ffi {
         ) -> Hwnd;
         pub fn GetClassNameW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
         pub fn IsWindow(hwnd: Hwnd) -> i32;
-        pub fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
-        pub fn MapVirtualKeyW(code: u32, map_type: u32) -> u32;
-        pub fn ClientToScreen(hwnd: Hwnd, point: *mut Point) -> i32;
+        pub fn SetWindowPos(
+            hwnd: Hwnd,
+            after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        pub fn EnableWindow(hwnd: Hwnd, enable: i32) -> i32;
+        pub fn GetClientRect(hwnd: Hwnd, rect: *mut Rect) -> i32;
+    }
+
+    #[repr(C)]
+    pub struct Rect {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
     }
 }
+
+#[cfg(windows)]
+const SWP_NOZORDER: u32 = 0x0004;
+#[cfg(windows)]
+const SWP_NOACTIVATE: u32 = 0x0010;
+#[cfg(windows)]
+const SWP_ASYNCWINDOWPOS: u32 = 0x4000;
 
 /// Sucht das mpv-Kindfenster (Klasse `mpv`) im Nova-Fenster. Es wird erst
 /// beim Laden des Videos angelegt; deshalb bei jedem Aufruf neu suchen.
@@ -180,128 +85,56 @@ pub fn is_window(_hwnd: u64) -> bool {
     false
 }
 
-/// Leitet die Eingaben des Frames an mpv weiter. False, wenn das Senden
-/// fehlschlägt (dann ist das Fenster-Handle veraltet).
+/// Setzt Größe und Position des mpv-Videofensters im Nova-Fenster.
 #[cfg(windows)]
-pub fn forward_input(child: u64, ctx: &egui::Context) -> bool {
-    let hwnd = child as usize as ffi::Hwnd;
-    let ppp = ctx.pixels_per_point();
-    let mut msgs: Vec<(u32, usize, isize)> = Vec::new();
-    ctx.input(|i| {
-        let hover = i.pointer.hover_pos();
-        for event in &i.events {
-            match event {
-                egui::Event::PointerMoved(pos) => {
-                    msgs.push((WM_MOUSEMOVE, 0, lparam_xy(*pos, ppp)));
-                }
-                egui::Event::PointerButton {
-                    pos,
-                    button,
-                    pressed,
-                    ..
-                } => {
-                    msgs.push((WM_MOUSEMOVE, 0, lparam_xy(*pos, ppp)));
-                    let (down, up, mask) = match button {
-                        egui::PointerButton::Primary => (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
-                        egui::PointerButton::Secondary => (WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON),
-                        egui::PointerButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON),
-                        _ => continue,
-                    };
-                    let (msg, wp) = if *pressed { (down, mask) } else { (up, 0) };
-                    msgs.push((msg, wp, lparam_xy(*pos, ppp)));
-                }
-                egui::Event::MouseWheel { unit, delta, .. } => {
-                    let lines = match unit {
-                        egui::MouseWheelUnit::Line => delta.y,
-                        egui::MouseWheelUnit::Page => delta.y * 5.0,
-                        egui::MouseWheelUnit::Point => delta.y / 40.0,
-                    };
-                    let notches = lines.round() as i32;
-                    if notches != 0 {
-                        if let Some(pos) = hover {
-                            let mut pt = ffi::Point {
-                                x: (pos.x * ppp).round() as i32,
-                                y: (pos.y * ppp).round() as i32,
-                            };
-                            unsafe {
-                                ffi::ClientToScreen(hwnd, &mut pt);
-                            }
-                            let lp = ((((pt.y & 0xffff) << 16) | (pt.x & 0xffff)) as u32) as isize;
-                            let delta = (notches * 120) as i16 as u16;
-                            msgs.push((WM_MOUSEWHEEL, (delta as usize) << 16, lp));
-                        }
-                    }
-                }
-                egui::Event::Key { key, pressed, .. } => {
-                    if let Some(vk) = vk_for(*key) {
-                        let scan = unsafe { ffi::MapVirtualKeyW(vk, 0) } & 0xff;
-                        let extended = matches!(
-                            key,
-                            Key::ArrowLeft
-                                | Key::ArrowRight
-                                | Key::ArrowUp
-                                | Key::ArrowDown
-                                | Key::Home
-                                | Key::End
-                                | Key::PageUp
-                                | Key::PageDown
-                                | Key::Insert
-                                | Key::Delete
-                        );
-                        let mut lp = 1isize | ((scan as isize) << 16);
-                        if extended {
-                            lp |= 1 << 24;
-                        }
-                        let msg = if *pressed {
-                            WM_KEYDOWN
-                        } else {
-                            lp |= (1 << 30) | (1 << 31);
-                            WM_KEYUP
-                        };
-                        msgs.push((msg, vk as usize, lp));
-                    }
-                }
-                _ => {}
-            }
-        }
-    });
-    let mut ok = true;
-    for (msg, wp, lp) in msgs {
-        if unsafe { ffi::PostMessageW(hwnd, msg, wp, lp) } == 0 {
-            ok = false;
-        }
+pub fn resize_child(child: u64, width: i32, height: i32) -> bool {
+    unsafe {
+        ffi::SetWindowPos(
+            child as usize as ffi::Hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            width.max(1),
+            height.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        ) != 0
     }
-    ok
 }
 
 #[cfg(not(windows))]
-pub fn forward_input(_child: u64, _ctx: &egui::Context) -> bool {
+pub fn resize_child(_child: u64, _width: i32, _height: i32) -> bool {
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_keys_mpv_uses() {
-        assert_eq!(vk_for(Key::Space), Some(0x20));
-        assert_eq!(vk_for(Key::ArrowLeft), Some(0x25));
-        assert_eq!(vk_for(Key::ArrowRight), Some(0x27));
-        assert_eq!(vk_for(Key::Escape), Some(0x1B));
-        assert_eq!(vk_for(Key::Q), Some(0x51));
-        assert_eq!(vk_for(Key::F), Some(0x46));
-        assert_eq!(vk_for(Key::Num9), Some(0x39));
-        assert_eq!(vk_for(Key::Num0), Some(0x30));
-        assert_eq!(vk_for(Key::F11), Some(0x7A));
-        assert_eq!(vk_for(Key::Copy), None);
+/// Das mpv-Fenster nimmt keine Eingaben an. So bleiben Maus und Tastatur
+/// immer bei Nova, auch wenn auf das Videobild geklickt wird.
+#[cfg(windows)]
+pub fn disable_child_input(child: u64) {
+    unsafe {
+        ffi::EnableWindow(child as usize as ffi::Hwnd, 0);
     }
+}
 
-    #[test]
-    fn mouse_coordinates_are_scaled() {
-        let lp = lparam_xy(egui::pos2(100.0, 50.0), 2.0);
-        let x = (lp & 0xffff) as i32;
-        let y = ((lp >> 16) & 0xffff) as i32;
-        assert_eq!((x, y), (200, 100));
+#[cfg(not(windows))]
+pub fn disable_child_input(_child: u64) {}
+
+/// Aktuelle Größe (Breite, Höhe) eines Fensters in Pixeln.
+#[cfg(windows)]
+pub fn child_size(child: u64) -> Option<(i32, i32)> {
+    let mut rect = ffi::Rect {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let ok = unsafe { ffi::GetClientRect(child as usize as ffi::Hwnd, &mut rect) } != 0;
+    if !ok {
+        return None;
     }
+    Some((rect.right - rect.left, rect.bottom - rect.top))
+}
+
+#[cfg(not(windows))]
+pub fn child_size(_child: u64) -> Option<(i32, i32)> {
+    None
 }

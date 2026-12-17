@@ -173,16 +173,15 @@ impl App {
         store::save_settings(&self.paths, &self.settings);
     }
 
-    /// True, während eine Folge im Vollbild läuft. Dann zeigt Nova nur das
-    /// Bild und keine eigene Leiste; sie kommt zurück, sobald der Player
-    /// beendet ist.
+    /// True, während mpv eingebettet im Vollbild läuft. Dann zeigt Nova nur
+    /// das Bild und die eigene Steuerleiste; sie kommt zurück, sobald der
+    /// Player beendet ist. Eigene Player-Fenster (VLC, mpv ohne Einbettung)
+    /// behalten ihre eigene Steuerung und Novas normale Oberfläche.
     pub fn player_fullscreen(&self) -> bool {
         match &self.player {
             Some(p) => {
-                matches!(
-                    p.backend,
-                    Some(crate::player::Backend::Mpv) | Some(crate::player::Backend::Vlc)
-                )
+                p.embedded
+                    && p.backend == Some(crate::player::Backend::Mpv)
                     && !p.ended
                     && !p.stopped
                     && !p.needs_player
@@ -519,12 +518,38 @@ impl eframe::App for App {
         }
         self.update_tick(ctx);
         self.new_episodes_tick(ctx);
-        // Im Vollbild beenden Esc und q die Wiedergabe auch dann, wenn mpv
-        // die Taste nicht bekommt (z. B. waehrend des Pufferbaus).
-        if self.player_fullscreen()
-            && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Q))
-        {
-            self.close_player_early();
+        // Tastatur im Vollbild: Leertaste Pause, Pfeile spulen und
+        // Lautstaerke, q/Esc beendet die Wiedergabe.
+        if self.player_fullscreen() {
+            let (space, left, right, up, down, quit) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::Space),
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Q),
+                )
+            });
+            if quit {
+                self.close_player_early();
+            } else {
+                if space {
+                    self.player_toggle_pause();
+                }
+                if left {
+                    self.player_seek_relative(-5.0);
+                }
+                if right {
+                    self.player_seek_relative(5.0);
+                }
+                if up {
+                    self.player_volume_step(5);
+                }
+                if down {
+                    self.player_volume_step(-5);
+                }
+            }
         }
         self.player_tick(ctx);
         // Während der Wiedergabe geht das Fenster ins Vollbild: keine

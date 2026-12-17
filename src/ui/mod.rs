@@ -17,6 +17,15 @@ pub fn render(app: &mut App, ctx: &egui::Context) {
     // Eingebettete Wiedergabe im Vollbild: keine Seitenleiste, keine
     // Knöpfe. Sie kommen zurück, sobald der Player beendet ist.
     if app.player_fullscreen() {
+        egui::TopBottomPanel::bottom("player_controls")
+            .exact_height(crate::ui::player::PLAYER_BAR_HEIGHT)
+            .resizable(false)
+            .frame(
+                egui::Frame::none()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
+            )
+            .show(ctx, |ui| app.ui_player_controls(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::BLACK))
             .show(ctx, |_ui| {});
