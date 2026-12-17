@@ -100,6 +100,8 @@ pub struct App {
     pub update_rx: Option<Receiver<Option<UpdateInfo>>>,
     /// Laufender Download oder Fehler beim automatischen Update.
     pub update_install: Option<UpdateInstall>,
+    /// True, solange das Fenster für die Wiedergabe im Vollbild ist.
+    pub window_fullscreen: bool,
 }
 
 impl App {
@@ -145,6 +147,7 @@ impl App {
             update_dismissed: false,
             update_rx: Some(update_rx),
             update_install: None,
+            window_fullscreen: false,
         }
     }
 
@@ -516,7 +519,25 @@ impl eframe::App for App {
         }
         self.update_tick(ctx);
         self.new_episodes_tick(ctx);
+        // Im Vollbild beenden Esc und q die Wiedergabe auch dann, wenn mpv
+        // die Taste nicht bekommt (z. B. waehrend des Pufferbaus).
+        if self.player_fullscreen()
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Q))
+        {
+            self.close_player_early();
+        }
         self.player_tick(ctx);
+        // Während der Wiedergabe geht das Fenster ins Vollbild: keine
+        // Titelleiste, kein Rahmen, Taskleiste weg. Danach kommt das
+        // normale Fenster mit Leiste zurück.
+        let fullscreen = self.player_fullscreen();
+        let actual = ctx.input(|i| i.viewport().fullscreen);
+        if fullscreen != self.window_fullscreen || actual.is_some_and(|a| a != fullscreen) {
+            if actual != Some(fullscreen) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+            }
+            self.window_fullscreen = fullscreen;
+        }
         self.posters.poll(ctx);
         self.handle_dropped(ctx);
         crate::ui::render(self, ctx);

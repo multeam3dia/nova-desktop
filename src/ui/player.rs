@@ -247,6 +247,37 @@ impl App {
         }
     }
 
+    /// Beendet die Wiedergabe früh (Esc oder q im Vollbild) und merkt sich
+    /// den Stand. Die Folge zählt dabei nicht als gesehen.
+    pub fn close_player_early(&mut self) {
+        let Some(args) = self.player.as_ref().map(|p| p.args.clone()) else {
+            return;
+        };
+        let progress = self
+            .player
+            .as_ref()
+            .and_then(|p| p.handle.as_ref())
+            .and_then(|h| h.read_progress());
+        if let Some((pos, dur)) = progress {
+            if pos > 0 || dur > 0 {
+                self.write_progress_entry(&args, pos, dur);
+            }
+        }
+        if let Some(p) = self.player.as_mut() {
+            if let Some(mut h) = p.handle.take() {
+                if h.backend() != Backend::System {
+                    h.kill();
+                }
+            }
+            p.embed_child = None;
+            p.ended = false;
+            p.stopped = true;
+            p.next_up = None;
+            p.next_deadline = None;
+            p.next_rx = None;
+        }
+    }
+
     fn write_progress_entry(&mut self, args: &PlayerArgs, pos: i64, dur: i64) {
         let entry = ProgressEntry {
             key: args.url.clone(),
