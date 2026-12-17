@@ -201,12 +201,22 @@ pub fn forward_input(child: u64, ctx: &egui::Context) -> bool {
                     ..
                 } => {
                     msgs.push((WM_MOUSEMOVE, 0, lparam_xy(*pos, ppp)));
-                    let (down, up, mask) = match button {
-                        egui::PointerButton::Primary => (WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON),
-                        egui::PointerButton::Secondary => (WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON),
-                        egui::PointerButton::Middle => (WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON),
+                    let (name, down, up, mask) = match button {
+                        egui::PointerButton::Primary => {
+                            ("links", WM_LBUTTONDOWN, WM_LBUTTONUP, MK_LBUTTON)
+                        }
+                        egui::PointerButton::Secondary => {
+                            ("rechts", WM_RBUTTONDOWN, WM_RBUTTONUP, MK_RBUTTON)
+                        }
+                        egui::PointerButton::Middle => {
+                            ("Mitte", WM_MBUTTONDOWN, WM_MBUTTONUP, MK_MBUTTON)
+                        }
                         _ => continue,
                     };
+                    crate::data::diagnose::set_last_action(&format!(
+                        "Mausklick {name} {}",
+                        if *pressed { "gedrückt" } else { "losgelassen" }
+                    ));
                     let (msg, wp) = if *pressed { (down, mask) } else { (up, 0) };
                     msgs.push((msg, wp, lparam_xy(*pos, ppp)));
                 }
@@ -218,6 +228,7 @@ pub fn forward_input(child: u64, ctx: &egui::Context) -> bool {
                     };
                     let notches = lines.round() as i32;
                     if notches != 0 {
+                        crate::data::diagnose::set_last_action(&format!("Mausrad {notches}"));
                         if let Some(pos) = hover {
                             let mut pt = ffi::Point {
                                 x: (pos.x * ppp).round() as i32,
@@ -234,6 +245,10 @@ pub fn forward_input(child: u64, ctx: &egui::Context) -> bool {
                 }
                 egui::Event::Key { key, pressed, .. } => {
                     if let Some(vk) = vk_for(*key) {
+                        crate::data::diagnose::set_last_action(&format!(
+                            "Taste {key:?} {}",
+                            if *pressed { "gedrückt" } else { "losgelassen" }
+                        ));
                         let scan = unsafe { ffi::MapVirtualKeyW(vk, 0) } & 0xff;
                         let extended = matches!(
                             key,

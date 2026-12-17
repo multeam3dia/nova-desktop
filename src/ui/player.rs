@@ -228,14 +228,63 @@ fn spawn_next(
     rx
 }
 
+fn yes_no(value: bool) -> &'static str {
+    if value {
+        "ja"
+    } else {
+        "nein"
+    }
+}
+
+fn player_state_summary(p: &PlayerState, fullscreen: bool) -> String {
+    let status = match &p.status {
+        PlayStatus::Loading => "lädt",
+        PlayStatus::Ready { .. } => "bereit",
+        PlayStatus::Fail(_) => "fehler",
+    };
+    let backend = p.backend.map(|b| b.label()).unwrap_or("unbekannt");
+    let progress = p
+        .handle
+        .as_ref()
+        .and_then(|h| h.read_progress())
+        .map(|(pos, dur)| {
+            format!(
+                "{:.1} s / {:.1} s",
+                pos.max(0) as f64 / 1000.0,
+                dur.max(0) as f64 / 1000.0
+            )
+        })
+        .unwrap_or_else(|| "unbekannt".to_string());
+    format!(
+        "Status: {status}; Backend: {backend}; eingebettet: {}; Vollbild: {}; Player aktiv: {}; mpv-Fenster: {}; Ende: {}; gestoppt: {}; Fortschritt: {progress}",
+        yes_no(p.embedded),
+        yes_no(fullscreen),
+        yes_no(p.handle.is_some()),
+        yes_no(p.embed_child.is_some()),
+        yes_no(p.ended),
+        yes_no(p.stopped),
+    )
+}
+
 impl App {
+    /// Schreibt den Player-Zustand für einen späteren Absturzbericht.
+    pub(crate) fn publish_player_state(&self) {
+        let text = match &self.player {
+            None => "kein Player".to_string(),
+            Some(p) => player_state_summary(p, self.player_fullscreen()),
+        };
+        diagnose::set_player_state(&text);
+    }
+
     /// Beendet den laufenden Player und merkt sich den letzten Stand.
     pub fn stop_player(&mut self) {
+        diagnose::set_last_action("Player stoppen");
         if let Some(mut p) = self.player.take() {
             if let Some(mut h) = p.handle.take() {
                 if h.backend() == Backend::System {
                     // Das Standard-Programm ist schon wieder beendet; der
                     // Stream läuft außerhalb von Nova weiter.
+                    diagnose::set_player_state("kein Player");
                     return;
                 }
                 if let Some((pos, dur)) = h.read_progress() {
@@ -250,11 +299,13 @@ impl App {
                 h.kill();
             }
         }
+        diagnose::set_player_state("kein Player");
     }
 
     /// Beendet die Wiedergabe früh (Esc oder q im Vollbild) und merkt sich
     /// den Stand. Die Folge zählt dabei nicht als gesehen.
     pub fn close_player_early(&mut self) {
+        diagnose::set_last_action("Player schließen (Esc/q)");
         let Some(args) = self.player.as_ref().map(|p| p.args.clone()) else {
             return;
         };
@@ -281,6 +332,7 @@ impl App {
             p.next_deadline = None;
             p.next_rx = None;
         }
+        self.publish_player_state();
     }
 
     fn write_progress_entry(&mut self, args: &PlayerArgs, pos: i64, dur: i64) {
@@ -336,6 +388,7 @@ impl App {
 
     /// Startet die Suche nach einer Quelle neu (auch "Andere Quelle versuchen").
     pub fn start_resolve(&mut self, ctx: &egui::Context) {
+        diagnose::set_last_action("Quelle suchen");
         let net = self.net.clone();
         let settings = self.settings.clone();
         let Some(p) = self.player.as_mut() else {
@@ -356,9 +409,11 @@ impl App {
         p.next_rx = None;
         let args = p.args.clone();
         p.resolve_rx = Some(spawn_resolve(ctx, &net, settings, args, run));
+        self.publish_player_state();
     }
 
     fn play_next_target(&mut self, target: NextTarget) {
+        diagnose::set_last_action("Nächste Folge starten");
         let Some(old) = self.player.as_ref().map(|p| p.args.clone()) else {
             return;
         };
@@ -378,11 +433,13 @@ impl App {
         };
         self.player = Some(PlayerState::new(next_args.clone()));
         self.route = Route::Player(next_args);
+        self.publish_player_state();
     }
 
     /// Wird einmal pro Frame aufgerufen, auch wenn die Player-Seite nicht offen ist.
     pub fn player_tick(&mut self, ctx: &egui::Context) {
         if self.player.is_none() {
+            diagnose::set_player_state("kein Player");
             return;
         }
         let need_start = self
@@ -431,30 +488,39 @@ impl App {
                             subtitle_position: &settings.subtitle_position,
                             night_audio: settings.night_audio,
                         };
+                        self.publish_player_state();
                         match player::launch(&req, wid, Some(&self.settings.mpv_path)) {
                             Ok(handle) => {
+                                let backend = handle.backend();
+                                diagnose::set_last_action(&format!(
+                                    "Player starten ({})",
+                                    backend.label()
+                                ));
                                 let p = self.player.as_mut().unwrap();
                                 p.status = PlayStatus::Ready { stream };
                                 p.resume_ms = resume_ms;
-                                p.backend = Some(handle.backend());
+                                p.backend = Some(backend);
                                 p.embed_child = None;
-                                p.embedded = handle.backend() == Backend::Mpv && wid.is_some();
+                                p.embedded = backend == Backend::Mpv && wid.is_some();
                                 p.handle = Some(handle);
                                 p.last_save_ms = now_ms();
                                 p.ended = false;
                                 p.stopped = false;
                             }
                             Err(msg) => {
+                                diagnose::set_last_action("Player starten fehlgeschlagen");
                                 self.player.as_mut().unwrap().status = PlayStatus::Fail(msg);
                             }
                         }
                     }
                     Err(msg) => {
+                        diagnose::set_last_action("Quelle suchen fehlgeschlagen");
                         self.player.as_mut().unwrap().status = PlayStatus::Fail(msg);
                     }
                 }
             }
         }
+        self.publish_player_state();
 
         // Ergebnis der Suche nach der nächsten Folge
         let next_found = widgets::poll_task(&mut self.player.as_mut().unwrap().next_rx);
@@ -478,6 +544,7 @@ impl App {
         // Steuerleiste und Tasten im Vollbild reagieren.
         {
             let window_handle = self.window_handle;
+            let fullscreen = self.player_fullscreen();
             let p = self.player.as_mut().unwrap();
             let running = p.handle.as_mut().map(|h| h.is_running()).unwrap_or(false);
             if p.embedded && p.backend == Some(Backend::Mpv) && running && !p.ended && !p.stopped {
@@ -487,8 +554,12 @@ impl App {
                     {
                         p.embed_child = crate::win_embed::find_child(parent);
                     }
+                    // Vor der Eingabe den Zustand mit dem gefundenen
+                    // mpv-Fenster festhalten.
+                    diagnose::set_player_state(&player_state_summary(p, fullscreen));
                     if let Some(child) = p.embed_child {
                         if !crate::win_embed::forward_input(child, ctx) {
+                            diagnose::set_last_action("Eingabe an mpv fehlgeschlagen");
                             p.embed_child = None;
                         }
                     }
@@ -551,6 +622,11 @@ impl App {
                     p.next_deadline = None;
                     p.next_rx = None;
                 }
+                diagnose::set_last_action(if finished {
+                    "Wiedergabe beendet"
+                } else {
+                    "Wiedergabe abgebrochen"
+                });
                 if finished && self.settings.autoplay_next {
                     let rx = spawn_next(ctx, &self.net, args, self.settings.autoplay_next_season);
                     self.player.as_mut().unwrap().next_rx = Some(rx);
@@ -585,6 +661,7 @@ impl App {
         ) {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
+        self.publish_player_state();
     }
 
     pub fn ui_player(&mut self, ui: &mut Ui) {
@@ -840,12 +917,14 @@ impl App {
             p.mpv_input = mpv_input;
         }
         if back {
+            diagnose::set_last_action("Player verlassen");
             self.go_back();
             return;
         }
         if let Some(raw) = pick_path {
             let trimmed = raw.trim().to_string();
             if !trimmed.is_empty() && crate::player::mpv_available(Some(&trimmed)) {
+                diagnose::set_last_action("mpv-Pfad übernehmen");
                 self.settings.mpv_path = trimmed;
                 self.commit_settings();
                 if let Some(p) = self.player.as_mut() {
@@ -856,10 +935,12 @@ impl App {
                 }
                 self.start_resolve(&ctx);
             } else if let Some(p) = self.player.as_mut() {
+                diagnose::set_last_action("mpv-Pfad ungültig");
                 p.player_note = Some("Unter diesem Pfad liegt keine mpv-Datei.".to_string());
             }
         }
         if open_download {
+            diagnose::set_last_action("mpv-Downloadseite öffnen");
             crate::player::open_url(crate::player::MPV_DOWNLOAD_URL);
         }
         if fallback_now {
@@ -873,6 +954,7 @@ impl App {
             self.start_resolve(&ctx);
         }
         if cancel_next {
+            diagnose::set_last_action("Autoplay abbrechen");
             if let Some(p) = self.player.as_mut() {
                 p.next_up = None;
                 p.next_deadline = None;
@@ -884,6 +966,7 @@ impl App {
             }
         }
         if mark_seen {
+            diagnose::set_last_action("Als gesehen markieren");
             if let Some(args) = self.player.as_ref().map(|p| p.args.clone()) {
                 let entry = ProgressEntry {
                     key: args.url.clone(),
@@ -903,6 +986,44 @@ impl App {
                 self.commit_library();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::models::Kind;
+
+    #[test]
+    fn player_state_summary_stays_short_and_hides_title() {
+        let args = PlayerArgs {
+            url: "https://example.org/folge".to_string(),
+            kind: Kind::ANIME,
+            title: "Geheimer Titel".to_string(),
+            show_title: "Serie".to_string(),
+            poster: None,
+            season: 1,
+            number: 2,
+        };
+        let mut p = PlayerState::new(args);
+        let text = player_state_summary(&p, false);
+        assert!(text.contains("Status: lädt"));
+        assert!(text.contains("Backend: unbekannt"));
+        assert!(text.contains("eingebettet: nein"));
+        assert!(text.contains("Vollbild: nein"));
+        assert!(text.contains("Player aktiv: nein"));
+        assert!(text.contains("mpv-Fenster: nein"));
+        assert!(text.contains("Ende: nein"));
+        assert!(text.contains("gestoppt: nein"));
+        assert!(text.contains("Fortschritt: unbekannt"));
+        assert!(!text.contains("Geheimer"));
+        assert!(!text.contains("example.org"));
+        p.embedded = true;
+        p.ended = true;
+        let text = player_state_summary(&p, true);
+        assert!(text.contains("eingebettet: ja"));
+        assert!(text.contains("Vollbild: ja"));
+        assert!(text.contains("Ende: ja"));
     }
 }
 

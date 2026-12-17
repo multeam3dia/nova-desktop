@@ -232,6 +232,8 @@ impl App {
     pub fn navigate_player(&mut self, args: PlayerArgs) {
         self.stop_player();
         self.player = Some(PlayerState::new(args.clone()));
+        diagnose::set_last_action("Player öffnen");
+        self.publish_player_state();
         self.history.push(self.route.clone());
         self.route = Route::Player(args);
     }

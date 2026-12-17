@@ -1,6 +1,6 @@
 [package]
 name = "nova-desktop"
-version = "0.9.23"
+version = "0.9.24"
 edition = "2021"
 description = "Nova für den Desktop-PC: Filme, Serien und Anime"
 license = "MIT"
