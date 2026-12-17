@@ -7,6 +7,5 @@ pub mod store;
 pub mod theme;
 pub mod ui;
 pub mod icon;
-pub mod mpv_ipc;
 pub mod update;
 pub mod win_embed;

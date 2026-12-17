@@ -16,36 +16,12 @@ use crate::core::models::{
 };
 use crate::core::net::Net;
 use crate::data::{diagnose, library_logic};
-use crate::mpv_ipc::MpvIpc;
 use crate::player::{self, Backend, PlayerHandle, PlayerRequest};
 use crate::store::now_ms;
 use crate::theme::{MUTED, SURFACE, TEXT};
 use crate::ui::widgets;
 
 pub const AUTOPLAY_COUNTDOWN_SECONDS: u64 = 10;
-/// Hoehe der Steuerleiste im Vollbild (in Punkten).
-pub const PLAYER_BAR_HEIGHT: f32 = 64.0;
-
-/// Führt einen IPC-Befehl aus. Scheitert das Schreiben, wird die
-/// Verbindung verworfen und im nächsten Tick neu aufgebaut.
-fn send_ipc(p: &mut PlayerState, f: impl FnOnce(&mut MpvIpc) -> bool) {
-    if let Some(mut ipc) = p.ipc.take() {
-        if f(&mut ipc) {
-            p.ipc = Some(ipc);
-        }
-    }
-}
-
-/// Zeit als `m:ss` oder `h:mm:ss`.
-pub fn format_time(ms: i64) -> String {
-    let total = (ms.max(0) / 1000) as u64;
-    let (h, m, s) = (total / 3600, (total % 3600) / 60, total % 60);
-    if h > 0 {
-        format!("{h}:{m:02}:{s:02}")
-    } else {
-        format!("{m}:{s:02}")
-    }
-}
 
 pub enum PlayStatus {
     Loading,
@@ -81,14 +57,6 @@ pub struct PlayerState {
     pub ended: bool,
     /// Wiedergabe vom Nutzer geschlossen (q/Esc), nicht bis zum Ende.
     pub stopped: bool,
-    /// Steuerung des eingebetteten mpv über IPC.
-    pub ipc: Option<MpvIpc>,
-    pub ipc_path: Option<String>,
-    pub paused: bool,
-    pub volume: i32,
-    /// Position des Schiebereglers in Sekunden.
-    pub seek_pos: f64,
-    pub seek_dragging: bool,
     pub next_up: Option<NextTarget>,
     pub next_deadline: Option<Instant>,
     pub next_rx: Option<Receiver<Option<Episode>>>,
@@ -114,12 +82,6 @@ impl PlayerState {
             last_save_ms: 0,
             ended: false,
             stopped: false,
-            ipc: None,
-            ipc_path: None,
-            paused: false,
-            volume: 100,
-            seek_pos: 0.0,
-            seek_dragging: false,
             next_up: None,
             next_deadline: None,
             next_rx: None,
@@ -313,8 +275,6 @@ impl App {
                 }
             }
             p.embed_child = None;
-            p.ipc = None;
-            p.ipc_path = None;
             p.ended = false;
             p.stopped = true;
             p.next_up = None;
@@ -391,12 +351,6 @@ impl App {
         p.status = PlayStatus::Loading;
         p.ended = false;
         p.stopped = false;
-        p.ipc = None;
-        p.ipc_path = None;
-        p.paused = false;
-        p.volume = 100;
-        p.seek_pos = 0.0;
-        p.seek_dragging = false;
         p.next_up = None;
         p.next_deadline = None;
         p.next_rx = None;
@@ -466,11 +420,6 @@ impl App {
                         let resume_ms = self.resume_position(&args.url);
                         let settings = self.settings.clone();
                         let wid = self.window_handle;
-                        let ipc_path = if wid.is_some() {
-                            Some(crate::mpv_ipc::new_pipe_path())
-                        } else {
-                            None
-                        };
                         let req = PlayerRequest {
                             title: &args.title,
                             show_title: &args.show_title,
@@ -481,7 +430,6 @@ impl App {
                             subtitle_outline: settings.subtitle_outline,
                             subtitle_position: &settings.subtitle_position,
                             night_audio: settings.night_audio,
-                            ipc_path: ipc_path.as_deref(),
                         };
                         match player::launch(&req, wid, Some(&self.settings.mpv_path)) {
                             Ok(handle) => {
@@ -491,12 +439,6 @@ impl App {
                                 p.backend = Some(handle.backend());
                                 p.embed_child = None;
                                 p.embedded = handle.backend() == Backend::Mpv && wid.is_some();
-                                p.ipc = None;
-                                p.ipc_path = if p.embedded { ipc_path } else { None };
-                                p.paused = false;
-                                p.volume = 100;
-                                p.seek_pos = 0.0;
-                                p.seek_dragging = false;
                                 p.handle = Some(handle);
                                 p.last_save_ms = now_ms();
                                 p.ended = false;
@@ -532,23 +474,13 @@ impl App {
             }
         }
 
-        // Eingebettetes mpv-Fenster finden und für die Steuerleiste
-        // verkleinern; IPC-Kanal für Pause, Spulen und Lautstärke verbinden.
+        // Eingaben an das eingebettete mpv-Fenster weiterleiten, damit
+        // Steuerleiste und Tasten im Vollbild reagieren.
         {
             let window_handle = self.window_handle;
             let p = self.player.as_mut().unwrap();
             let running = p.handle.as_mut().map(|h| h.is_running()).unwrap_or(false);
-            if p.embedded && p.backend == Some(Backend::Mpv) && running && !p.ended && !p.stopped
-            {
-                if p.ipc.is_none() {
-                    if let Some(path) = p.ipc_path.as_deref() {
-                        if let Some(mut ipc) = MpvIpc::connect(path) {
-                            ipc.set_volume(p.volume);
-                            ipc.set_pause(p.paused);
-                            p.ipc = Some(ipc);
-                        }
-                    }
-                }
+            if p.embedded && p.backend == Some(Backend::Mpv) && running && !p.ended && !p.stopped {
                 if let Some(parent) = window_handle {
                     if p.embed_child
                         .map_or(true, |c| !crate::win_embed::is_window(c))
@@ -556,26 +488,12 @@ impl App {
                         p.embed_child = crate::win_embed::find_child(parent);
                     }
                     if let Some(child) = p.embed_child {
-                        let ppp = ctx.pixels_per_point();
-                        let screen = ctx.screen_rect();
-                        let width = (screen.width() * ppp).round() as i32;
-                        let height =
-                            ((screen.height() - PLAYER_BAR_HEIGHT) * ppp).round() as i32;
-                        if crate::win_embed::child_size(child) != Some((width, height)) {
-                            crate::win_embed::resize_child(child, width, height);
-                            crate::win_embed::disable_child_input(child);
+                        if !crate::win_embed::forward_input(child, ctx) {
+                            p.embed_child = None;
                         }
                     }
                 }
             }
-        }
-        let waiting_ipc = self
-            .player
-            .as_ref()
-            .map(|p| p.embedded && p.ipc.is_none() && !p.ended && !p.stopped)
-            .unwrap_or(false);
-        if waiting_ipc {
-            ctx.request_repaint_after(Duration::from_millis(150));
         }
 
         // Läuft der Player noch? Fortschritt merken.
@@ -627,8 +545,6 @@ impl App {
                     let p = self.player.as_mut().unwrap();
                     p.handle = None;
                     p.embed_child = None;
-                    p.ipc = None;
-                    p.ipc_path = None;
                     p.ended = finished;
                     p.stopped = !finished;
                     p.next_up = None;
@@ -668,141 +584,6 @@ impl App {
             Some(PlayStatus::Loading)
         ) {
             ctx.request_repaint_after(Duration::from_millis(150));
-        }
-    }
-
-    /// Schaltet Pause/Abspielen um (Leertaste oder Knopf).
-    pub fn player_toggle_pause(&mut self) {
-        let Some(p) = self.player.as_mut() else {
-            return;
-        };
-        p.paused = !p.paused;
-        let paused = p.paused;
-        send_ipc(p, |ipc| ipc.set_pause(paused));
-    }
-
-    /// Spult um `seconds` vor oder zurück (Pfeiltasten, Knoepfe).
-    pub fn player_seek_relative(&mut self, seconds: f64) {
-        let Some(p) = self.player.as_mut() else {
-            return;
-        };
-        send_ipc(p, |ipc| ipc.seek_relative(seconds));
-        let target = (p.seek_pos + seconds).max(0.0);
-        p.seek_pos = target;
-    }
-
-    /// Ändert die Lautstärke um `delta` Prozent (Pfeiltasten).
-    pub fn player_volume_step(&mut self, delta: i32) {
-        let Some(p) = self.player.as_mut() else {
-            return;
-        };
-        p.volume = (p.volume + delta).clamp(0, 100);
-        let volume = p.volume;
-        send_ipc(p, |ipc| ipc.set_volume(volume));
-    }
-
-    /// Steuerleiste unten im Vollbild: Pause, Spulen, Lautstärke, Beenden.
-    pub fn ui_player_controls(&mut self, ui: &mut Ui) {
-        let Some(p) = self.player.as_ref() else {
-            return;
-        };
-        let progress = p.handle.as_ref().and_then(|h| h.read_progress());
-        let (pos_ms, dur_ms) = progress.unwrap_or((0, 0));
-        let duration = (dur_ms.max(0) as f64) / 1000.0;
-        let paused = p.paused;
-        let mut volume = p.volume;
-        let mut seek_pos = p.seek_pos;
-        let mut seek_dragging = p.seek_dragging;
-        if !seek_dragging && duration > 0.0 {
-            seek_pos = ((pos_ms.max(0) as f64) / 1000.0).clamp(0.0, duration);
-        }
-        let mut toggle_pause = false;
-        let mut seek_to: Option<f64> = None;
-        let mut volume_changed = false;
-        let mut quit = false;
-
-        ui.horizontal_centered(|ui| {
-            let label = if paused { "Abspielen" } else { "Pause" };
-            if ui.add(crate::theme::tonal_button(label)).clicked() {
-                toggle_pause = true;
-            }
-            if ui.add(crate::theme::tonal_button("-10 s")).clicked() {
-                seek_to = Some((seek_pos - 10.0).max(0.0));
-            }
-            if ui.add(crate::theme::tonal_button("+10 s")).clicked() {
-                seek_to = Some((seek_pos + 10.0).min(duration.max(0.0)));
-            }
-            ui.label(
-                RichText::new(format_time((seek_pos * 1000.0) as i64))
-                    .size(12.5)
-                    .color(MUTED),
-            );
-            if duration > 0.0 {
-                let resp = ui.add(
-                    egui::Slider::new(&mut seek_pos, 0.0..=duration)
-                        .show_value(false)
-                        .text(""),
-                );
-                if resp.dragged() {
-                    seek_dragging = true;
-                }
-                if resp.drag_stopped() {
-                    seek_dragging = false;
-                    seek_to = Some(seek_pos);
-                } else if resp.changed() && !resp.dragged() {
-                    seek_to = Some(seek_pos);
-                }
-            }
-            ui.label(
-                RichText::new(format!("/ {}", format_time(dur_ms)))
-                    .size(12.5)
-                    .color(MUTED),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(crate::theme::tonal_button("Beenden")).clicked() {
-                    quit = true;
-                }
-                ui.label(
-                    RichText::new(format!("{volume} %"))
-                        .size(12.5)
-                        .color(MUTED),
-                );
-                let vresp = ui.add(
-                    egui::Slider::new(&mut volume, 0..=100)
-                        .show_value(false)
-                        .text(""),
-                );
-                if vresp.changed() {
-                    volume_changed = true;
-                }
-                ui.label(RichText::new("Lautstärke").size(12.5).color(MUTED));
-            });
-        });
-
-        if let Some(p) = self.player.as_mut() {
-            p.seek_pos = seek_pos;
-            p.seek_dragging = seek_dragging;
-            if volume_changed {
-                p.volume = volume;
-                send_ipc(p, |ipc| ipc.set_volume(volume));
-            }
-            if toggle_pause {
-                p.paused = !p.paused;
-                let paused = p.paused;
-                send_ipc(p, |ipc| ipc.set_pause(paused));
-            }
-            if let Some(seconds) = seek_to {
-                p.seek_pos = seconds;
-                send_ipc(p, |ipc| ipc.seek_absolute(seconds));
-            }
-        }
-        // Fokus abgeben, damit die Leertaste nicht zusaetzlich den zuletzt
-        // geklickten Knopf ausloest (sonst doppeltes Pause/Abspielen).
-        if let Some(id) = ui.ctx().memory(|m| m.focused()) {
-            ui.ctx().memory_mut(|m| m.surrender_focus(id));
-        }
-        if quit {
-            self.close_player_early();
         }
     }
 
@@ -1125,15 +906,3 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn formats_time() {
-        assert_eq!(format_time(0), "0:00");
-        assert_eq!(format_time(65_000), "1:05");
-        assert_eq!(format_time(3_725_000), "1:02:05");
-        assert_eq!(format_time(-5), "0:00");
-    }
-}

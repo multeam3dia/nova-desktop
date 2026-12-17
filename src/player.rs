@@ -234,8 +234,6 @@ pub struct PlayerRequest<'a> {
     pub subtitle_outline: bool,
     pub subtitle_position: &'a str,
     pub night_audio: bool,
-    /// IPC-Kanal für die Steuerung im eingebetteten Modus.
-    pub ipc_path: Option<&'a str>,
 }
 
 pub struct PlayerHandle {
@@ -468,12 +466,13 @@ fn build_mpv_args(
         Some(handle) => {
             args.push(format!("--wid={handle}"));
             args.push("--force-window=no".to_string());
-            // Die Steuerung macht Nova selbst über die IPC-Schnittstelle.
-            // mpv braucht deshalb weder eigene Leiste noch Eingaben.
-            args.push("--osc=no".to_string());
-            args.push("--input-default-bindings=no".to_string());
-            args.push("--input-cursor=no".to_string());
-            args.push("--input-vo-keyboard=no".to_string());
+            // Das eingebettete Bild liegt über dem Nova-Fenster. Deshalb
+            // braucht mpv seine eigene Steuerung und seine Tastenbelegung:
+            // Maus für die Leiste, Leertaste Pause, Pfeile spulen, q beendet.
+            args.push("--osc=yes".to_string());
+            args.push("--input-default-bindings=yes".to_string());
+            args.push("--input-cursor=yes".to_string());
+            args.push("--input-vo-keyboard=yes".to_string());
         }
         None => {
             args.push("--force-window=yes".to_string());
@@ -507,13 +506,11 @@ fn build_mpv_args(
 
     args.push(format!("--script={}", script_path.display()));
     args.push(format!(
-        "--script-opts=nova_out={},nova_end={}",
+        "--script-opts=nova_out={},nova_end={},nova_embed={}",
         progress_path.display(),
-        end_path.display()
+        end_path.display(),
+        if wid.is_some() { 1 } else { 0 }
     ));
-    if let Some(ipc) = req.ipc_path {
-        args.push(format!("--input-ipc-server={ipc}"));
-    }
 
     args.push(format!("--sub-font-size={}", map_sub_font_size(req.subtitle_size)));
     args.push(format!(
@@ -603,6 +600,12 @@ mp.register_event("end-file", function(ev)
   end
 end)
 mp.add_periodic_timer(0.25, write)
+-- Esc beendet den eingebetteten Player, damit man das Vollbild schliessen kann.
+if mp.get_opt("nova_embed") == "1" then
+  mp.add_forced_key_binding("ESC", "nova-quit", function()
+    mp.command("quit")
+  end)
+end
 "#
 }
 
@@ -630,7 +633,6 @@ mod tests {
             subtitle_outline: true,
             subtitle_position: "Unten",
             night_audio: false,
-            ipc_path: None,
         }
     }
 
@@ -716,10 +718,11 @@ mod tests {
             .any(|a| a == "--script=/tmp/nova/progress.lua"));
         assert!(args
             .iter()
-            .any(|a| a == "--script-opts=nova_out=/tmp/nova/progress.txt,nova_end=/tmp/nova/ended.txt"));
+            .any(|a| a == "--script-opts=nova_out=/tmp/nova/progress.txt,nova_end=/tmp/nova/ended.txt,nova_embed=0"));
         let lua = lua_script();
         assert!(lua.contains("nova_out"));
         assert!(lua.contains("nova_end"));
+        assert!(lua.contains("nova_embed"));
         assert!(lua.contains("add_periodic_timer(0.25"));
         // Nur ein natuerliches Ende zaehlt als gesehen, nicht q/Esc.
         assert!(lua.contains("ev.reason == \"eof\""));
@@ -733,14 +736,16 @@ mod tests {
         let embedded = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), Some(12345));
         assert!(embedded.iter().any(|a| a == "--wid=12345"));
         assert!(embedded.iter().any(|a| a == "--force-window=no"));
-        assert!(embedded.iter().any(|a| a == "--osc=no"));
-        assert!(embedded.iter().any(|a| a == "--input-default-bindings=no"));
-        assert!(embedded.iter().any(|a| a == "--input-cursor=no"));
-        assert!(embedded.iter().any(|a| a == "--input-vo-keyboard=no"));
-        let mut with_ipc = req(&s, 0);
-        with_ipc.ipc_path = Some("nova-test-pipe");
-        let args = build_mpv_args(&with_ipc, Path::new("s"), Path::new("p"), Path::new("e"), Some(12345));
-        assert!(args.iter().any(|a| a == "--input-ipc-server=nova-test-pipe"));
+        assert!(embedded.iter().any(|a| a == "--osc=yes"));
+        assert!(embedded.iter().any(|a| a == "--input-default-bindings=yes"));
+        assert!(embedded.iter().all(|a| a != "--input-default-bindings=no"));
+        assert!(embedded.iter().any(|a| a == "--input-cursor=yes"));
+        assert!(embedded.iter().any(|a| a == "--input-vo-keyboard=yes"));
+        assert!(embedded
+            .iter()
+            .any(|a| a.starts_with("--script-opts=") && a.ends_with("nova_embed=1")));
+        let lua = lua_script();
+        assert!(lua.contains("if mp.get_opt(\"nova_embed\") == \"1\" then"));
         let own = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(own.iter().any(|a| a == "--force-window=yes"));
         assert!(own.iter().all(|a| !a.starts_with("--wid=")));
