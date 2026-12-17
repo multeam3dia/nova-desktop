@@ -15,6 +15,17 @@ externen Player (mpv, sonst VLC, sonst das Standard-Programm des Systems).
 - Sicherung als JSON-Datei (kompatibel zur Android-App), auch per Drag & Drop
 - Prüfung der Favoritenliste auf neue Folgen
 
+## Download
+
+Fertige Programme für Windows und Linux gibt es unter
+[Releases](https://github.com/multeam3dia/nova-desktop/releases/latest):
+
+- `nova-windows-x86_64.zip` (Windows, enthält `nova.exe`)
+- `nova-linux-x86_64.tar.gz` (Linux)
+
+Die Dateien baut GitHub Actions bei jedem Tag `v*` automatisch. Ein Lauf von
+Hand startet den Workflow ohne Release.
+
 ## Bauen
 
 Voraussetzung: Rust (stable) mit Cargo.
