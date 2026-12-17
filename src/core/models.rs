@@ -196,6 +196,19 @@ pub struct Stream {
 
 pub const MANUAL_DURATION_MS: i64 = 1;
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_position_threshold() {
+        assert!(is_finished_position(950, 1000));
+        assert!(!is_finished_position(940, 1000));
+        assert!(!is_finished_position(100, 0));
+        assert!(!is_finished_position(0, 1000));
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEntry {
@@ -224,9 +237,14 @@ pub struct ProgressEntry {
     pub updated_at: i64,
 }
 
+/// True, wenn die Position weit genug am Ende ist (über 94 %).
+pub fn is_finished_position(position_ms: i64, duration_ms: i64) -> bool {
+    duration_ms > 0 && (position_ms as f64) > (duration_ms as f64) * 0.94
+}
+
 impl ProgressEntry {
     pub fn finished(&self) -> bool {
-        self.duration_ms > 0 && (self.position_ms as f64) > (self.duration_ms as f64) * 0.94
+        is_finished_position(self.position_ms, self.duration_ms)
     }
 
     pub fn percent(&self) -> f32 {

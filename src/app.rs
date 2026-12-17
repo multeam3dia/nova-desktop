@@ -170,15 +170,18 @@ impl App {
         store::save_settings(&self.paths, &self.settings);
     }
 
-    /// True, während eine Folge eingebettet im Vollbild läuft. Dann zeigt
-    /// Nova nur das Bild und keine eigene Leiste.
+    /// True, während eine Folge im Vollbild läuft. Dann zeigt Nova nur das
+    /// Bild und keine eigene Leiste; sie kommt zurück, sobald der Player
+    /// beendet ist.
     pub fn player_fullscreen(&self) -> bool {
         match &self.player {
             Some(p) => {
-                p.embedded
-                    && p.embed_child.is_some()
-                    && p.backend == Some(crate::player::Backend::Mpv)
+                matches!(
+                    p.backend,
+                    Some(crate::player::Backend::Mpv) | Some(crate::player::Backend::Vlc)
+                )
                     && !p.ended
+                    && !p.stopped
                     && !p.needs_player
                     && matches!(p.status, crate::ui::player::PlayStatus::Ready { .. })
             }

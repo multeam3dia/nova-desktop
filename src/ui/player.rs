@@ -11,7 +11,7 @@ use crate::app::{App, PlayerArgs, Route};
 use crate::catalog::sources::{self, ContentSource};
 use crate::core::errors::AppError;
 use crate::core::models::{
-    Episode, ProgressEntry, Settings, Stream, MANUAL_DURATION_MS,
+    is_finished_position, Episode, ProgressEntry, Settings, Stream, MANUAL_DURATION_MS,
 };
 use crate::core::net::Net;
 use crate::data::{diagnose, library_logic};
@@ -54,6 +54,8 @@ pub struct PlayerState {
     pub resume_ms: i64,
     pub last_save_ms: i64,
     pub ended: bool,
+    /// Wiedergabe vom Nutzer geschlossen (q/Esc), nicht bis zum Ende.
+    pub stopped: bool,
     pub next_up: Option<NextTarget>,
     pub next_deadline: Option<Instant>,
     pub next_rx: Option<Receiver<Option<Episode>>>,
@@ -78,6 +80,7 @@ impl PlayerState {
             resume_ms: 0,
             last_save_ms: 0,
             ended: false,
+            stopped: false,
             next_up: None,
             next_deadline: None,
             next_rx: None,
@@ -304,6 +307,7 @@ impl App {
         p.player_note = None;
         p.status = PlayStatus::Loading;
         p.ended = false;
+        p.stopped = false;
         p.next_up = None;
         p.next_deadline = None;
         p.next_rx = None;
@@ -395,6 +399,7 @@ impl App {
                                 p.handle = Some(handle);
                                 p.last_save_ms = now_ms();
                                 p.ended = false;
+                                p.stopped = false;
                             }
                             Err(msg) => {
                                 self.player.as_mut().unwrap().status = PlayStatus::Fail(msg);
@@ -483,14 +488,23 @@ impl App {
                         self.write_progress_entry(&args, pos, dur);
                     }
                 }
+                // Nur ein natuerliches Ende (eof) nahe am Schluss zaehlt als
+                // gesehen. Schliessen mit q/Esc oder ein vorzeitiger Abbruch
+                // des Streams beendet die Wiedergabe nur.
+                let finished = ended
+                    && final_progress
+                        .map_or(false, |(pos, dur)| is_finished_position(pos, dur));
                 {
                     let p = self.player.as_mut().unwrap();
                     p.handle = None;
-                    p.ended = true;
+                    p.embed_child = None;
+                    p.ended = finished;
+                    p.stopped = !finished;
                     p.next_up = None;
                     p.next_deadline = None;
+                    p.next_rx = None;
                 }
-                if self.settings.autoplay_next {
+                if finished && self.settings.autoplay_next {
                     let rx = spawn_next(ctx, &self.net, args, self.settings.autoplay_next_season);
                     self.player.as_mut().unwrap().next_rx = Some(rx);
                 }
@@ -648,14 +662,31 @@ impl App {
                 }
                 PlayStatus::Ready { stream: _ } => {
                     let backend = p.backend.unwrap_or(Backend::Mpv);
-                    if backend == Backend::System {
-                        widgets::hint(ui, "Wiedergabe im Standard-Programm geöffnet.");
-                    } else {
-                        widgets::hint(ui, &format!("Wiedergabe in {} läuft.", backend.label()));
+                    if !p.stopped && !p.ended {
+                        if backend == Backend::System {
+                            widgets::hint(ui, "Wiedergabe im Standard-Programm geöffnet.");
+                        } else {
+                            widgets::hint(ui, &format!("Wiedergabe in {} läuft.", backend.label()));
+                        }
+                        ui.add_space(8.0);
                     }
-                    ui.add_space(8.0);
 
-                    if backend != Backend::System {
+                    if p.stopped {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Wiedergabe beendet.").size(16.0).color(TEXT));
+                        ui.add_space(6.0);
+                        widgets::hint(
+                            ui,
+                            "Der Player wurde geschlossen. Der Fortschritt bleibt gespeichert.",
+                        );
+                        ui.add_space(8.0);
+                        if ui
+                            .add(crate::theme::tonal_button("Nochmal abspielen"))
+                            .clicked()
+                        {
+                            retry_source = true;
+                        }
+                    } else if backend != Backend::System {
                         if p.embedded && !p.ended && p.next_up.is_none() {
                             // Eingebettet: mpv zeichnet in diesem Fenster, die
                             // Player-Seite liegt darunter. Nur die Steuerung
@@ -736,21 +767,23 @@ impl App {
                             });
                     }
 
-                    ui.add_space(14.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add(crate::theme::tonal_button("Andere Quelle versuchen"))
-                            .clicked()
-                        {
-                            retry_source = true;
-                        }
-                        if ui
-                            .add(crate::theme::tonal_button("Als gesehen markieren"))
-                            .clicked()
-                        {
-                            mark_seen = true;
-                        }
-                    });
+                    if !p.stopped {
+                        ui.add_space(14.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add(crate::theme::tonal_button("Andere Quelle versuchen"))
+                                .clicked()
+                            {
+                                retry_source = true;
+                            }
+                            if ui
+                                .add(crate::theme::tonal_button("Als gesehen markieren"))
+                                .clicked()
+                            {
+                                mark_seen = true;
+                            }
+                        });
+                    }
                 }
             }
             }

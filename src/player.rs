@@ -589,9 +589,12 @@ local function write()
   end
 end
 mp.register_event("file-loaded", write)
-mp.register_event("end-file", function()
-  write()
-  mark_end()
+mp.register_event("end-file", function(ev)
+  -- Nur ein natuerliches Ende zaehlt. Beenden mit q/Esc ist kein Ende.
+  if ev and ev.reason == "eof" then
+    write()
+    mark_end()
+  end
 end)
 mp.add_periodic_timer(1, write)
 -- Esc beendet den eingebetteten Player, damit man das Vollbild schliessen kann.
@@ -720,6 +723,9 @@ mod tests {
         assert!(lua.contains("ESC"));
         assert!(lua.contains("nova_embed"));
         assert!(lua.contains("quit"));
+        // Nur ein natuerliches Ende zaehlt als gesehen, nicht q/Esc.
+        assert!(lua.contains("ev.reason == \"eof\""));
+        assert!(lua.contains("if ev and ev.reason"));
     }
 
     #[test]
