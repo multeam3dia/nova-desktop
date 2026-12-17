@@ -28,6 +28,7 @@ use crate::ui::images::Posters;
 use crate::ui::library::LibraryState;
 use crate::ui::player::PlayerState;
 use crate::ui::settings::SettingsState;
+use crate::update::{self, UpdateInfo};
 
 /// Angaben für den Player: welche Folge oder welcher Film läuft.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +81,11 @@ pub struct App {
     pub check_rx: Option<Receiver<(String, i32)>>,
     /// Natives Fenster-Handle (Windows: HWND), damit mpv eingebettet laufen kann.
     pub window_handle: Option<u64>,
+    /// Neueste Version, falls sie neuer als die laufende ist.
+    pub update: Option<UpdateInfo>,
+    /// Update-Hinweis in dieser Sitzung ausgeblendet.
+    pub update_dismissed: bool,
+    pub update_rx: Option<Receiver<Option<UpdateInfo>>>,
 }
 
 impl App {
@@ -94,6 +100,13 @@ impl App {
         let new_episodes = store::make_new_episodes(&paths);
         let new_entries = new_episodes.entries();
         let posters = Posters::new(net.clone());
+        let (update_tx, update_rx) = channel();
+        let update_ctx = cc.egui_ctx.clone();
+        thread::spawn(move || {
+            let info = update::check_latest();
+            let _ = update_tx.send(info);
+            update_ctx.request_repaint();
+        });
         App {
             paths,
             net,
@@ -113,6 +126,9 @@ impl App {
             start_checked: HashSet::new(),
             check_rx: None,
             window_handle: None,
+            update: None,
+            update_dismissed: false,
+            update_rx: Some(update_rx),
         }
     }
 
@@ -334,6 +350,23 @@ impl App {
         self.check_rx = Some(rx);
     }
 
+    fn update_tick(&mut self) {
+        let state = match self.update_rx.as_ref() {
+            Some(rx) => rx.try_recv(),
+            None => return,
+        };
+        match state {
+            Ok(info) => {
+                self.update = info;
+                self.update_rx = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+            }
+        }
+    }
+
     fn handle_dropped(&mut self, ctx: &egui::Context) {
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
@@ -372,6 +405,7 @@ impl eframe::App for App {
                 });
             }
         }
+        self.update_tick();
         self.new_episodes_tick(ctx);
         self.player_tick(ctx);
         self.posters.poll(ctx);

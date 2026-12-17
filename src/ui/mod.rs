@@ -33,6 +33,7 @@ pub fn render(app: &mut App, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::symmetric(22.0, 16.0)),
         )
         .show(ctx, |ui| {
+            update_banner(app, ui);
             match app.route.clone() {
                 Route::Home => app.ui_home(ui),
                 Route::Library => app.ui_library(ui),
@@ -41,6 +42,43 @@ pub fn render(app: &mut App, ctx: &egui::Context) {
                 Route::Player(_) => app.ui_player(ui),
             }
         });
+}
+
+/// Hinweis auf eine neuere Version mit Link zum Download.
+fn update_banner(app: &mut App, ui: &mut egui::Ui) {
+    if app.update_dismissed {
+        return;
+    }
+    let Some(info) = app.update.clone() else {
+        return;
+    };
+    egui::Frame::none()
+        .fill(SURFACE_VARIANT)
+        .stroke(Stroke::new(1.0_f32, OUTLINE))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Neue Version {} verfügbar", info.version))
+                        .size(14.5)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(crate::theme::tonal_button("Ausblenden")).clicked() {
+                        app.update_dismissed = true;
+                    }
+                    if ui
+                        .add(crate::theme::primary_button("Zum Download"))
+                        .clicked()
+                    {
+                        crate::player::open_url(&info.url);
+                    }
+                });
+            });
+        });
+    ui.add_space(10.0);
 }
 
 fn sidebar(app: &mut App, ui: &mut egui::Ui) {
@@ -99,7 +137,14 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     }
 
     ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-        ui.label(RichText::new("Version 0.9.15 · Desktop").size(11.0).color(MUTED));
+        ui.label(
+            RichText::new(format!(
+                "Version {} · Desktop",
+                crate::update::CURRENT_VERSION
+            ))
+            .size(11.0)
+            .color(MUTED),
+        );
         ui.add_space(4.0);
         ui.label(RichText::new("Schlank, schnell, ohne Konto").size(11.0).color(MUTED));
     });
