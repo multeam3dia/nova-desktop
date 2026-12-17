@@ -417,6 +417,9 @@ fn spawn_process(program: &OsStr, args: &[String]) -> std::io::Result<Child> {
 fn make_temp_dir() -> std::io::Result<PathBuf> {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("nova-player-{}-{}", std::process::id(), n));
+    // Ein Rest eines früheren Laufs mit derselben Prozessnummer darf kein
+    // altes ended.txt behalten.
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }

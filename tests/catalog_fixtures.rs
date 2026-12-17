@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use nova_desktop::catalog::extractors;
 use nova_desktop::catalog::scrape;
 use nova_desktop::catalog::season_order;
-use nova_desktop::catalog::sources::{self, ContentSource};
+use nova_desktop::catalog::sources;
 use nova_desktop::core::models::{Episode, Kind, Season};
 use nova_desktop::core::net::Net;
 use nova_desktop::core::AppError;

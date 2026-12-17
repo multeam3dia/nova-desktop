@@ -382,6 +382,9 @@ impl App {
         if let Some(url) = remove_watch {
             self.snapshot_mut().watchlist.remove(&url);
             self.commit_library();
+            let profile = self.settings.profile.clone();
+            self.new_episodes.remove(&profile, &url);
+            self.new_entries = self.new_episodes.entries();
         }
         if let Some((url, kind, poster)) = open_title {
             self.navigate_detail_raw(&url, kind, poster);

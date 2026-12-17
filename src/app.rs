@@ -17,9 +17,7 @@ use crate::core::net::Net;
 use crate::data::backup;
 use crate::data::cache::ContentCache;
 use crate::data::diagnose;
-use crate::data::library_logic;
 use crate::data::new_episodes::{self, CheckInterval, CheckMode, NewEpisodesStore};
-use crate::data::search_history;
 use crate::store::{self, now_ms, LibraryFile, Paths};
 use crate::theme;
 use crate::ui::detail::DetailState;
@@ -196,23 +194,6 @@ impl App {
             .get(&self.settings.profile)
             .map(|m| m.len())
             .unwrap_or(0)
-    }
-
-    pub fn remember_search(&mut self, scope: i32, text: &str) {
-        let key = scope.to_string();
-        let existing = self.settings.searches.get(&key).cloned().unwrap_or_default();
-        let next = search_history::add(existing, text);
-        if next.is_empty() {
-            self.settings.searches.remove(&key);
-        } else {
-            self.settings.searches.insert(key, next);
-        }
-        self.commit_settings();
-    }
-
-    pub fn clear_search_history(&mut self, scope: i32) {
-        self.settings.searches.remove(&scope.to_string());
-        self.commit_settings();
     }
 
     /// Ein geöffneter Titel gilt als gesehen: der Hinweis auf neue Folgen fällt weg.
@@ -573,13 +554,4 @@ impl eframe::App for App {
         self.commit_library();
         self.commit_settings();
     }
-}
-
-/// Kleine Hilfe für Screens: öffnet eine Karte aus dem Raster.
-pub fn card_kind_label(kind: Kind) -> &'static str {
-    kind.single()
-}
-
-pub fn library_home_row(progress: &BTreeMap<String, ProgressEntry>, kind: Kind) -> Vec<ProgressEntry> {
-    library_logic::home_row(progress, Some(kind))
 }

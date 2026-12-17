@@ -51,8 +51,9 @@ pub fn resolve(
         let Some(abs) = Net::absolute(&url, Some(&next)) else {
             break;
         };
+        let previous = url;
         url = abs;
-        html = net.text(&url, Some(&url))?;
+        html = net.text(&url, Some(&previous))?;
         hops += 1;
     }
 

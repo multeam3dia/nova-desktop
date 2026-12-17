@@ -206,6 +206,9 @@ mod tests {
         assert!(!is_finished_position(940, 1000));
         assert!(!is_finished_position(100, 0));
         assert!(!is_finished_position(0, 1000));
+        assert!(!is_finished_position(unfinished_position(950, 1000), 1000));
+        assert_eq!(unfinished_position(500, 1000), 500);
+        assert_eq!(unfinished_position(950, 0), 950);
     }
 }
 
@@ -240,6 +243,15 @@ pub struct ProgressEntry {
 /// True, wenn die Position weit genug am Ende ist (über 94 %).
 pub fn is_finished_position(position_ms: i64, duration_ms: i64) -> bool {
     duration_ms > 0 && (position_ms as f64) > (duration_ms as f64) * 0.94
+}
+
+/// Eine Position, die nicht als gesehen zählt: knapp unter der Schwelle.
+pub fn unfinished_position(position_ms: i64, duration_ms: i64) -> i64 {
+    if is_finished_position(position_ms, duration_ms) {
+        (duration_ms as f64 * 0.94).floor() as i64
+    } else {
+        position_ms
+    }
 }
 
 impl ProgressEntry {

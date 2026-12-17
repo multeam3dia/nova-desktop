@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use regex::Regex;
 use scraper::{ElementRef, Html, Node, Selector};
 
-use crate::core::models::{Card, Episode, Genre, Kind, PopularRow, SourceId};
+use crate::core::models::{Card, Genre, Kind, PopularRow, SourceId};
 
 pub fn normalize_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -376,6 +376,3 @@ pub fn re_int(text: &str, pattern: &str, group: usize) -> Option<i32> {
 pub fn next_element_sibling<'a>(el: &ElementRef<'a>) -> Option<ElementRef<'a>> {
     el.next_siblings().find_map(ElementRef::wrap)
 }
-
-#[allow(dead_code)]
-fn _episode_placeholder(_: Episode) {}

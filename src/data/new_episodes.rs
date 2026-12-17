@@ -4,8 +4,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
-
 use crate::core::errors::AppResult;
 use crate::core::models::{
     Details, Episode, Kind, NewEpisodeInfo, NewEpisodesFile, WatchEntry,
@@ -311,7 +309,13 @@ pub fn check(
             Err(_) => continue,
         };
         if fresh_details.single {
+            // Eine bekannte Serie wird durch eine einzelne kaputte Seite nicht
+            // zu einem Film.
+            if saved_details.as_ref().is_some_and(|d| !d.single) {
+                continue;
+            }
             cache.put_details(&entry.url, fresh_details);
+            store.remove(profile, &entry.url);
             continue;
         }
         let seasons: Vec<crate::core::models::Season> = fresh_details
@@ -320,24 +324,47 @@ pub fn check(
             .filter(|s| s.number.is_some())
             .cloned()
             .collect();
+        if seasons.is_empty() {
+            continue;
+        }
+        if let Some(saved) = &saved_details {
+            let fresh_urls: HashSet<&str> = seasons.iter().map(|s| s.url.as_str()).collect();
+            let missing_season = saved
+                .seasons
+                .iter()
+                .filter(|s| s.number.is_some())
+                .any(|s| !fresh_urls.contains(s.url.as_str()));
+            if missing_season {
+                continue;
+            }
+        }
 
         let Some(saved_details) = saved_details else {
             // Erster Blick auf diesen Titel: nur die Listen als Basis speichern.
             for season in &seasons {
                 if let Ok(episodes) = fetch_episodes(kind, &season.url) {
-                    cache.put_episodes(&season.url, episodes);
+                    if !episodes.is_empty() {
+                        cache.put_episodes(&season.url, episodes);
+                    }
                 }
             }
             cache.put_details(&entry.url, fresh_details);
             continue;
         };
 
-        // Erst alle Staffeln lesen; wenn eine fehlt, bleibt der Cache unverändert.
+        // Erst alle Staffeln lesen; wenn eine fehlt oder eine bekannte Staffel
+        // plötzlich leer ist, bleibt der Cache unverändert.
         let mut fetched: Vec<(crate::core::models::Season, Vec<Episode>)> = Vec::new();
         let mut complete = true;
         for season in &seasons {
             match fetch_episodes(kind, &season.url) {
-                Ok(episodes) => fetched.push((season.clone(), episodes)),
+                Ok(episodes) => {
+                    if episodes.is_empty() && cache.saved_episodes(&season.url).is_some() {
+                        complete = false;
+                        break;
+                    }
+                    fetched.push((season.clone(), episodes));
+                }
                 Err(_) => {
                     complete = false;
                     break;
@@ -372,7 +399,9 @@ pub fn check(
         // Den Cache erst ändern, wenn jede Staffel gelesen werden konnte. Bei
         // einem Netzfehler sieht die nächste Prüfung dieselben Listen wieder.
         for (season, episodes) in fetched {
-            cache.put_episodes(&season.url, episodes);
+            if !episodes.is_empty() {
+                cache.put_episodes(&season.url, episodes);
+            }
         }
         cache.put_details(&entry.url, fresh_details);
         if new_count > 0 {
@@ -382,10 +411,6 @@ pub fn check(
     }
     changed
 }
-
-// Unbenutzte Import-Warnung vermeiden (NewEpisodesFile wird im Speicher genutzt).
-#[allow(dead_code)]
-fn _uses_serde<T: Serialize + for<'de> Deserialize<'de>>() {}
 
 #[cfg(test)]
 mod tests {
@@ -694,6 +719,57 @@ mod tests {
             fake.store.for_profile("p")["https://example.test/title"].count,
             1
         );
+    }
+
+    #[test]
+    fn empty_episode_list_does_not_poison_the_cache() {
+        let mut fake = FakeCheck::new(vec![watch(Kind::SERIES, "https://example.test/title")]);
+        assert_eq!(fake.check(), 0);
+        fake.episodes.insert("https://example.test/s1".to_string(), Vec::new());
+        assert_eq!(fake.check(), 0);
+        assert_eq!(fake.cache.saved_episodes("https://example.test/s1").unwrap().len(), 2);
+        fake.episodes.insert(
+            "https://example.test/s1".to_string(),
+            vec![episode(1, 1), episode(2, 1), episode(3, 1)],
+        );
+        assert_eq!(fake.check(), 1);
+        assert_eq!(
+            fake.store.for_profile("p")["https://example.test/title"].count,
+            1
+        );
+    }
+
+    #[test]
+    fn missing_season_does_not_poison_the_cache() {
+        let mut fake = FakeCheck::new(vec![watch(Kind::SERIES, "https://example.test/title")]);
+        assert_eq!(fake.check(), 0);
+        fake.seasons = vec![season(1)];
+        assert_eq!(fake.check(), 0);
+        fake.seasons = vec![season(1), season(2)];
+        fake.episodes.insert(
+            "https://example.test/s2".to_string(),
+            vec![episode(1, 2), episode(2, 2)],
+        );
+        assert_eq!(fake.check(), 1);
+        assert_eq!(
+            fake.store.for_profile("p")["https://example.test/title"].count,
+            1
+        );
+    }
+
+    #[test]
+    fn single_glitch_does_not_replace_a_known_series() {
+        let mut fake = FakeCheck::new(vec![watch(Kind::SERIES, "https://example.test/title")]);
+        assert_eq!(fake.check(), 0);
+        fake.single = true;
+        assert_eq!(fake.check(), 0);
+        assert!(!fake.cache.saved_details("https://example.test/title").unwrap().single);
+        fake.single = false;
+        fake.episodes.insert(
+            "https://example.test/s1".to_string(),
+            vec![episode(1, 1), episode(2, 1), episode(3, 1)],
+        );
+        assert_eq!(fake.check(), 1);
     }
 
     #[test]

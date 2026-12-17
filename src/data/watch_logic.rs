@@ -132,8 +132,6 @@ pub fn last_played_season(
             }
         } else if played.map_or(true, |prev| entry.updated_at > prev.updated_at) {
             played = Some(entry);
-        } else if any.map_or(true, |prev| entry.updated_at > prev.updated_at) {
-            any = Some(entry);
         }
     }
     played.or(any).map(|e| e.season)

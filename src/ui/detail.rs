@@ -775,28 +775,37 @@ impl App {
                 .and_then(|s| s.poster_fallback.clone())
                 .filter(|p| !p.trim().is_empty());
             if let Some(d) = details {
-                let snap = self.snapshot_mut();
-                if snap.watchlist.contains_key(&d.url) {
-                    snap.watchlist.remove(&d.url);
-                } else {
-                    let poster = d
-                        .poster
-                        .clone()
-                        .filter(|p| !p.trim().is_empty())
-                        .or(fallback_poster);
-                    snap.watchlist.insert(
-                        d.url.clone(),
-                        WatchEntry {
-                            url: d.url.clone(),
-                            title: d.title.clone(),
-                            poster,
-                            source: d.source.name().to_string(),
-                            kind: d.kind.name().to_string(),
-                            added_at: now_ms(),
-                        },
-                    );
+                let mut removed_url: Option<String> = None;
+                {
+                    let snap = self.snapshot_mut();
+                    if snap.watchlist.contains_key(&d.url) {
+                        snap.watchlist.remove(&d.url);
+                        removed_url = Some(d.url.clone());
+                    } else {
+                        let poster = d
+                            .poster
+                            .clone()
+                            .filter(|p| !p.trim().is_empty())
+                            .or(fallback_poster);
+                        snap.watchlist.insert(
+                            d.url.clone(),
+                            WatchEntry {
+                                url: d.url.clone(),
+                                title: d.title.clone(),
+                                poster,
+                                source: d.source.name().to_string(),
+                                kind: d.kind.name().to_string(),
+                                added_at: now_ms(),
+                            },
+                        );
+                    }
                 }
                 self.commit_library();
+                if let Some(url) = removed_url {
+                    let profile = self.settings.profile.clone();
+                    self.new_episodes.remove(&profile, &url);
+                    self.new_entries = self.new_episodes.entries();
+                }
             }
         }
         if hide_toggled {

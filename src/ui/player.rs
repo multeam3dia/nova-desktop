@@ -11,7 +11,8 @@ use crate::app::{App, PlayerArgs, Route};
 use crate::catalog::sources::{self, ContentSource};
 use crate::core::errors::AppError;
 use crate::core::models::{
-    is_finished_position, Episode, ProgressEntry, Settings, Stream, MANUAL_DURATION_MS,
+    is_finished_position, unfinished_position, Episode, ProgressEntry, Settings, Stream,
+    MANUAL_DURATION_MS,
 };
 use crate::core::net::Net;
 use crate::data::{diagnose, library_logic};
@@ -277,7 +278,11 @@ impl App {
                 }
                 if let Some((pos, dur)) = h.read_progress() {
                     if pos > 0 || dur > 0 {
-                        self.write_progress_entry(&p.args, pos, dur);
+                        if h.ended() && is_finished_position(pos, dur) {
+                            self.write_progress_entry(&p.args, pos, dur);
+                        } else {
+                            self.write_progress_entry_unfinished(&p.args, pos, dur);
+                        }
                     }
                 }
                 h.kill();
@@ -298,7 +303,7 @@ impl App {
             .and_then(|h| h.read_progress());
         if let Some((pos, dur)) = progress {
             if pos > 0 || dur > 0 {
-                self.write_progress_entry(&args, pos, dur);
+                self.write_progress_entry_unfinished(&args, pos, dur);
             }
         }
         if let Some(p) = self.player.as_mut() {
@@ -324,7 +329,7 @@ impl App {
             title: args.title.clone(),
             show_title: args.show_title.clone(),
             url: args.url.clone(),
-            source: String::new(),
+            source: sources::of(args.kind).id().name().to_string(),
             kind: args.kind.name().to_string(),
             poster: args.poster.clone(),
             season: args.season,
@@ -336,6 +341,13 @@ impl App {
         let snap = self.snapshot_mut();
         snap.progress.insert(entry.key.clone(), entry);
         self.commit_library();
+    }
+
+    /// Speichert einen Stand, der nicht als gesehen zählt (z. B. Schließen
+    /// kurz vor dem Ende). Die Position bleibt unter der Gesehen-Schwelle.
+    fn write_progress_entry_unfinished(&mut self, args: &PlayerArgs, pos: i64, dur: i64) {
+        let pos = unfinished_position(pos, dur);
+        self.write_progress_entry(args, pos, dur);
     }
 
     fn resume_position(&self, url: &str) -> i64 {
@@ -359,7 +371,7 @@ impl App {
         if let Some(p) = self.player.as_mut() {
             p.last_save_ms = now;
         }
-        self.write_progress_entry(&args, pos, dur);
+        self.write_progress_entry_unfinished(&args, pos, dur);
     }
 
     /// Startet die Suche nach einer Quelle neu (auch "Andere Quelle versuchen").
@@ -596,17 +608,21 @@ impl App {
                     .handle
                     .as_ref()
                     .and_then(|h| h.read_progress());
-                if let Some((pos, dur)) = final_progress {
-                    if pos > 0 || dur > 0 {
-                        self.write_progress_entry(&args, pos, dur);
-                    }
-                }
                 // Nur ein natuerliches Ende (eof) nahe am Schluss zaehlt als
                 // gesehen. Schliessen mit q/Esc oder ein vorzeitiger Abbruch
                 // des Streams beendet die Wiedergabe nur.
                 let finished = ended
                     && final_progress
                         .map_or(false, |(pos, dur)| is_finished_position(pos, dur));
+                if let Some((pos, dur)) = final_progress {
+                    if pos > 0 || dur > 0 {
+                        if finished {
+                            self.write_progress_entry(&args, pos, dur);
+                        } else {
+                            self.write_progress_entry_unfinished(&args, pos, dur);
+                        }
+                    }
+                }
                 {
                     let p = self.player.as_mut().unwrap();
                     p.handle = None;
@@ -1093,7 +1109,7 @@ impl App {
                     title: args.title.clone(),
                     show_title: args.show_title.clone(),
                     url: args.url.clone(),
-                    source: String::new(),
+                    source: sources::of(args.kind).id().name().to_string(),
                     kind: args.kind.name().to_string(),
                     poster: args.poster.clone(),
                     season: args.season,

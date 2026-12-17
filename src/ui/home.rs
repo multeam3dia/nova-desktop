@@ -121,8 +121,8 @@ fn spawn_popular_more(
     let ctx = ctx.clone();
     thread::spawn(move || {
         let source = sources::of(kind);
-        let mut next = page;
-        let limit = page + POPULAR_MORE_PAGES;
+        let mut next = page.max(1);
+        let limit = next + POPULAR_MORE_PAGES;
         let mut added: Vec<Card> = Vec::new();
         let mut empty = false;
         let mut error = None;

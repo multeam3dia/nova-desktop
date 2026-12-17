@@ -279,8 +279,3 @@ pub fn continue_card(
     painter.rect_filled(filled, Rounding::same(2.0), ACCENT);
     resp.clicked()
 }
-
-/// Der HTML-entsperrte Text eines Titels für die Anzeige.
-pub fn title_text(text: &str) -> String {
-    text.trim().to_string()
-}

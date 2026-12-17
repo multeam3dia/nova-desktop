@@ -62,8 +62,19 @@ fn log_raw(line: String) {
     }
 }
 
-pub fn log(tag: &str, message: &str) {
+fn record_raw(tag: &str, message: &str) {
     log_raw(format!("{} {}: {}", now(), tag, scrub(message)));
+}
+
+/// Sperrt im Test die globale Protokollliste, damit parallele Tests die
+/// Reihenfolge nicht stören.
+#[cfg(test)]
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn log(tag: &str, message: &str) {
+    #[cfg(test)]
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    record_raw(tag, message);
 }
 
 pub fn record(tag: &str, message: &str) {
@@ -165,9 +176,10 @@ mod tests {
     // und Tests parallel laufen.
     #[test]
     fn log_keeps_only_the_last_lines_and_record_scrubs() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         clear();
         for i in 1..=230 {
-            log("Test", &format!("Zeile {i}"));
+            record_raw("Test", &format!("Zeile {i}"));
         }
         let text = dump();
         let kept: Vec<&str> = text.lines().filter(|l| l.contains("Zeile ")).collect();
@@ -178,7 +190,7 @@ mod tests {
         clear();
         assert_eq!(dump(), "");
 
-        record("Test", "Abruf https://geheim.example/x fehlgeschlagen");
+        record_raw("Test", "Abruf https://geheim.example/x fehlgeschlagen");
         let text = dump();
         assert!(text.contains("Test:"));
         assert!(!text.contains("geheim.example"));

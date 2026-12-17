@@ -49,7 +49,15 @@ impl Paths {
 
     pub fn write(&self, name: &str, text: &str) {
         let _ = fs::create_dir_all(&self.dir);
-        let _ = fs::write(self.dir.join(name), text);
+        let target = self.dir.join(name);
+        let tmp = self.dir.join(format!(".{name}.tmp"));
+        if fs::write(&tmp, text).is_ok() {
+            if fs::rename(&tmp, &target).is_ok() {
+                return;
+            }
+            let _ = fs::remove_file(&tmp);
+        }
+        let _ = fs::write(&target, text);
     }
 }
 

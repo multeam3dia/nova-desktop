@@ -91,11 +91,16 @@ impl Net {
             req = req.set("Referer", r);
         }
         let resp = req.call().map_err(|e| map_ureq(e, url))?;
+        const MAX_BYTES: u64 = 25 * 1024 * 1024;
         let mut buf = Vec::new();
         use std::io::Read;
         resp.into_reader()
+            .take(MAX_BYTES + 1)
             .read_to_end(&mut buf)
             .map_err(|e| AppError::Other(e.to_string()))?;
+        if buf.len() as u64 > MAX_BYTES {
+            return Err(AppError::msg("Die Datei ist zu groß."));
+        }
         Ok(buf)
     }
 

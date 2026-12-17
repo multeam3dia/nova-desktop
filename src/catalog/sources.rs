@@ -147,6 +147,16 @@ fn year_from_html(html: &str) -> Option<String> {
         .map(|m| m.as_str().to_string())
 }
 
+fn season_number_from_url(url: &str) -> Option<i32> {
+    Regex::new(r"/staffel-(\d+)")
+        .ok()?
+        .captures(url)?
+        .get(1)?
+        .as_str()
+        .parse()
+        .ok()
+}
+
 fn distinct_texts(iter: impl Iterator<Item = String>, limit: usize) -> Vec<String> {
     let mut out = Vec::new();
     for t in iter {
@@ -422,6 +432,7 @@ impl ContentSource for AniworldSource {
         let mut out: Vec<Episode> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let movie_season = season_url.ends_with("/filme");
+        let expected_season = season_number_from_url(season_url);
         let ep_re = Regex::new(r"/staffel-(\d+)/episode-(\d+)").unwrap();
         let film_re = Regex::new(r"/filme/film-(\d+)").unwrap();
 
@@ -442,6 +453,9 @@ impl ContentSource for AniworldSource {
                 ) else {
                     continue;
                 };
+                if expected_season.is_some_and(|expected| s != expected) {
+                    continue;
+                }
                 let title = scrape::episode_title(&row).unwrap_or_else(|| format!("Episode {n}"));
                 if seen.insert(abs.clone()) {
                     out.push(Episode {
@@ -485,6 +499,9 @@ impl ContentSource for AniworldSource {
                 ) else {
                     continue;
                 };
+                if expected_season.is_some_and(|expected| s != expected) {
+                    continue;
+                }
                 // Alte Seiten haben keine Tabelle, deshalb ist ein einfacher Link der Ersatz.
                 if seen.insert(abs.clone()) {
                     out.push(Episode {
@@ -803,6 +820,7 @@ impl ContentSource for SerienstreamSource {
         let root = doc.root_element();
         let mut out: Vec<Episode> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let expected_season = season_number_from_url(season_url);
         let ep_re = Regex::new(r"/staffel-(\d+)/episode-(\d+)").unwrap();
 
         // Die Folgentabelle hält den echten Titel jeder Folge.
@@ -821,6 +839,9 @@ impl ContentSource for SerienstreamSource {
             ) else {
                 continue;
             };
+            if expected_season.is_some_and(|expected| s != expected) {
+                continue;
+            }
             let title = scrape::episode_title(&row).unwrap_or_else(|| format!("Episode {n}"));
             if seen.insert(abs.clone()) {
                 out.push(Episode {
@@ -847,6 +868,9 @@ impl ContentSource for SerienstreamSource {
                 ) else {
                     continue;
                 };
+                if expected_season.is_some_and(|expected| s != expected) {
+                    continue;
+                }
                 let text = text_of(&a);
                 let title = if text.is_empty() {
                     format!("Episode {n}")
@@ -1300,9 +1324,10 @@ impl ContentSource for FilmoSource {
     fn resolve(&self, net: &Net, hoster: &Hoster, page_url: &str) -> AppResult<Stream> {
         let token = hoster.url.split('|').next().unwrap_or("");
         let csrf = hoster.url.split_once('|').map(|(_, r)| r).unwrap_or("");
+        let body = serde_json::json!({ "p": token }).to_string();
         let json = net.post_json(
             &format!("{}/n", Self::BASE),
-            &format!(r#"{{"p":"{token}"}}"#),
+            &body,
             Some(page_url),
             Some(csrf),
         )?;

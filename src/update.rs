@@ -163,15 +163,15 @@ pub fn download_file(url: &str, dest: &Path) -> Result<(), String> {
         .get(url)
         .set("Accept", "application/octet-stream")
         .call()
-        .map_err(|e| format!("Der Download hat nicht geklappt: {e}"))?;
+        .map_err(|_| "Der Download hat nicht geklappt.".to_string())?;
     let expected = resp
         .header("Content-Length")
         .and_then(|s| s.parse::<u64>().ok());
     let mut reader = resp.into_reader();
     let mut file = fs::File::create(dest)
-        .map_err(|e| format!("Die Datei konnte nicht angelegt werden: {e}"))?;
+        .map_err(|_| "Die Datei konnte nicht angelegt werden.".to_string())?;
     let written = std::io::copy(&mut reader, &mut file)
-        .map_err(|e| format!("Der Download wurde unterbrochen: {e}"))?;
+        .map_err(|_| "Der Download wurde unterbrochen.".to_string())?;
     if let Some(expected) = expected {
         if written != expected {
             let _ = fs::remove_file(dest);
