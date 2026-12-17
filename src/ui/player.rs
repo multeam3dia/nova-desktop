@@ -44,6 +44,8 @@ pub struct PlayerState {
     pub resolve_rx: Option<Receiver<(u64, Result<Stream, String>)>>,
     pub handle: Option<PlayerHandle>,
     pub backend: Option<Backend>,
+    /// Windows-Handle des eingebetteten mpv-Fensters, sobald gefunden.
+    pub embed_child: Option<u64>,
     pub embedded: bool,
     pub needs_player: bool,
     pub force_fallback: bool,
@@ -67,6 +69,7 @@ impl PlayerState {
             resolve_rx: None,
             handle: None,
             backend: None,
+            embed_child: None,
             embedded: false,
             needs_player: false,
             force_fallback: false,
@@ -293,6 +296,7 @@ impl App {
             return;
         };
         p.handle = None;
+        p.embed_child = None;
         p.attempt += 1;
         let run = p.attempt;
         p.resolve_started = true;
@@ -385,6 +389,7 @@ impl App {
                                 p.status = PlayStatus::Ready { stream };
                                 p.resume_ms = resume_ms;
                                 p.backend = Some(handle.backend());
+                                p.embed_child = None;
                                 p.embedded =
                                     handle.backend() == Backend::Mpv && self.window_handle.is_some();
                                 p.handle = Some(handle);
@@ -417,6 +422,28 @@ impl App {
                     });
                     p.next_deadline =
                         Some(Instant::now() + Duration::from_secs(AUTOPLAY_COUNTDOWN_SECONDS));
+                }
+            }
+        }
+
+        // Eingaben an das eingebettete mpv-Fenster weiterleiten, damit
+        // Steuerleiste und Tasten im Vollbild reagieren.
+        {
+            let window_handle = self.window_handle;
+            let p = self.player.as_mut().unwrap();
+            let running = p.handle.as_mut().map(|h| h.is_running()).unwrap_or(false);
+            if p.embedded && p.backend == Some(Backend::Mpv) && running && !p.ended {
+                if let Some(parent) = window_handle {
+                    if p.embed_child
+                        .map_or(true, |c| !crate::win_embed::is_window(c))
+                    {
+                        p.embed_child = crate::win_embed::find_child(parent);
+                    }
+                    if let Some(child) = p.embed_child {
+                        if !crate::win_embed::forward_input(child, ctx) {
+                            p.embed_child = None;
+                        }
+                    }
                 }
             }
         }

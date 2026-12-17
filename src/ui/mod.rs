@@ -14,6 +14,15 @@ use crate::app::{App, Route, UpdatePhase};
 use crate::theme::*;
 
 pub fn render(app: &mut App, ctx: &egui::Context) {
+    // Eingebettete Wiedergabe im Vollbild: keine Seitenleiste, keine
+    // Knöpfe. Sie kommen zurück, sobald der Player beendet ist.
+    if app.player_fullscreen() {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(Color32::BLACK))
+            .show(ctx, |_ui| {});
+        return;
+    }
+
     egui::SidePanel::left("nav")
         .exact_width(196.0)
         .resizable(false)

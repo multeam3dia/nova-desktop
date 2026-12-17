@@ -170,6 +170,22 @@ impl App {
         store::save_settings(&self.paths, &self.settings);
     }
 
+    /// True, während eine Folge eingebettet im Vollbild läuft. Dann zeigt
+    /// Nova nur das Bild und keine eigene Leiste.
+    pub fn player_fullscreen(&self) -> bool {
+        match &self.player {
+            Some(p) => {
+                p.embedded
+                    && p.embed_child.is_some()
+                    && p.backend == Some(crate::player::Backend::Mpv)
+                    && !p.ended
+                    && !p.needs_player
+                    && matches!(p.status, crate::ui::player::PlayStatus::Ready { .. })
+            }
+            None => false,
+        }
+    }
+
     pub fn new_count(&self) -> usize {
         self.new_entries
             .get(&self.settings.profile)
