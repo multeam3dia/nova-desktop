@@ -2,7 +2,7 @@
 //! Hintergrundarbeiten. Die Oberfläche liegt in `ui/`.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::thread;
@@ -55,6 +55,18 @@ pub enum Route {
     Player(PlayerArgs),
 }
 
+/// Stand des laufenden Updates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdatePhase {
+    Downloading,
+    Failed(String),
+}
+
+pub struct UpdateInstall {
+    pub phase: UpdatePhase,
+    pub rx: Option<Receiver<Result<PathBuf, String>>>,
+}
+
 impl Route {
     pub fn is_main(&self) -> bool {
         matches!(self, Route::Home | Route::Library | Route::Settings)
@@ -86,11 +98,14 @@ pub struct App {
     /// Update-Hinweis in dieser Sitzung ausgeblendet.
     pub update_dismissed: bool,
     pub update_rx: Option<Receiver<Option<UpdateInfo>>>,
+    /// Laufender Download oder Fehler beim automatischen Update.
+    pub update_install: Option<UpdateInstall>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> App {
         theme::setup(&cc.egui_ctx);
+        update::cleanup_old();
         let paths = Paths::new();
         let settings = store::load_settings(&paths);
         let library = store::load_library(&paths, &settings.profiles);
@@ -129,6 +144,7 @@ impl App {
             update: None,
             update_dismissed: false,
             update_rx: Some(update_rx),
+            update_install: None,
         }
     }
 
@@ -350,20 +366,94 @@ impl App {
         self.check_rx = Some(rx);
     }
 
-    fn update_tick(&mut self) {
-        let state = match self.update_rx.as_ref() {
+    /// Lädt die neue Version herunter und tauscht sie gegen die laufende aus.
+    pub fn start_update_install(&mut self, ctx: &egui::Context) {
+        if self.update_install.is_some() {
+            return;
+        }
+        let Some(info) = self.update.clone() else {
+            return;
+        };
+        let Some(asset) = info.download_asset().cloned() else {
+            crate::player::open_url(&info.url);
+            return;
+        };
+        let dest = std::env::temp_dir().join(format!("nova-update-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&dest);
+        let (tx, rx) = channel();
+        let ctx2 = ctx.clone();
+        thread::spawn(move || {
+            let res = update::download_file(&asset.url, &dest)
+                .map(|_| dest.clone())
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&dest);
+                    e
+                });
+            let _ = tx.send(res);
+            ctx2.request_repaint();
+        });
+        self.update_install = Some(UpdateInstall {
+            phase: UpdatePhase::Downloading,
+            rx: Some(rx),
+        });
+    }
+
+    fn set_update_failed(&mut self, message: String) {
+        self.update_install = Some(UpdateInstall {
+            phase: UpdatePhase::Failed(message),
+            rx: None,
+        });
+    }
+
+    fn update_tick(&mut self, ctx: &egui::Context) {
+        // Ergebnis der Versionsprüfung
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(info) => {
+                    self.update = info;
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.update_rx = None;
+                }
+            }
+        }
+        // Ergebnis des Downloads
+        let state = match self.update_install.as_ref().and_then(|u| u.rx.as_ref()) {
             Some(rx) => rx.try_recv(),
             None => return,
         };
         match state {
-            Ok(info) => {
-                self.update = info;
-                self.update_rx = None;
+            Ok(Ok(downloaded)) => {
+                if let Some(install) = &mut self.update_install {
+                    install.rx = None;
+                }
+                match update::apply_downloaded(&downloaded) {
+                    Ok(exe) => {
+                        let _ = std::fs::remove_file(&downloaded);
+                        match update::launch(&exe) {
+                            Ok(()) => {
+                                self.update_install = None;
+                                self.stop_player();
+                                self.commit_library();
+                                self.commit_settings();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            Err(e) => self.set_update_failed(e),
+                        }
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&downloaded);
+                        self.set_update_failed(e);
+                    }
+                }
             }
+            Ok(Err(e)) => self.set_update_failed(e),
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.update_rx = None;
-            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.set_update_failed(
+                "Der Download wurde unerwartet beendet.".to_string(),
+            ),
         }
     }
 
@@ -405,7 +495,7 @@ impl eframe::App for App {
                 });
             }
         }
-        self.update_tick();
+        self.update_tick(ctx);
         self.new_episodes_tick(ctx);
         self.player_tick(ctx);
         self.posters.poll(ctx);

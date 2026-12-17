@@ -10,7 +10,7 @@ pub mod widgets;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Rounding, Stroke, vec2};
 
-use crate::app::{App, Route};
+use crate::app::{App, Route, UpdatePhase};
 use crate::theme::*;
 
 pub fn render(app: &mut App, ctx: &egui::Context) {
@@ -44,40 +44,96 @@ pub fn render(app: &mut App, ctx: &egui::Context) {
         });
 }
 
-/// Hinweis auf eine neuere Version mit Link zum Download.
+/// Hinweis auf eine neuere Version mit Knopf für das automatische Update.
 fn update_banner(app: &mut App, ui: &mut egui::Ui) {
+    if app.update_install.is_some() {
+        let phase = app
+            .update_install
+            .as_ref()
+            .map(|u| u.phase.clone())
+            .unwrap_or(UpdatePhase::Downloading);
+        banner_frame(ui, |ui| {
+            ui.horizontal(|ui| match phase {
+                UpdatePhase::Downloading => {
+                    ui.add(egui::Spinner::new().size(18.0));
+                    ui.label(
+                        RichText::new("Update wird heruntergeladen …")
+                            .size(14.5)
+                            .strong()
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("Danach startet Nova mit der neuen Version neu.")
+                            .size(12.5)
+                            .color(MUTED),
+                    );
+                }
+                UpdatePhase::Failed(message) => {
+                    ui.label(
+                        RichText::new(format!("Update fehlgeschlagen: {message}"))
+                            .size(13.5)
+                            .color(DANGER),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(crate::theme::tonal_button("Ausblenden")).clicked() {
+                            app.update_install = None;
+                            app.update_dismissed = true;
+                        }
+                        if ui.add(crate::theme::tonal_button("Zum Download")).clicked() {
+                            if let Some(info) = &app.update {
+                                crate::player::open_url(&info.url);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+        return;
+    }
     if app.update_dismissed {
         return;
     }
     let Some(info) = app.update.clone() else {
         return;
     };
+    let can_install = info.download_asset().is_some();
+    banner_frame(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Neue Version {} verfügbar", info.version))
+                    .size(14.5)
+                    .strong()
+                    .color(TEXT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(crate::theme::tonal_button("Ausblenden")).clicked() {
+                    app.update_dismissed = true;
+                }
+                let label = if can_install {
+                    "Jetzt aktualisieren"
+                } else {
+                    "Zum Download"
+                };
+                if ui.add(crate::theme::primary_button(label)).clicked() {
+                    if can_install {
+                        let ctx = ui.ctx().clone();
+                        app.start_update_install(&ctx);
+                    } else {
+                        crate::player::open_url(&info.url);
+                    }
+                }
+            });
+        });
+    });
+}
+
+fn banner_frame(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::none()
         .fill(SURFACE_VARIANT)
         .stroke(Stroke::new(1.0_f32, OUTLINE))
         .rounding(Rounding::same(10.0))
         .inner_margin(egui::Margin::symmetric(14.0, 10.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("Neue Version {} verfügbar", info.version))
-                        .size(14.5)
-                        .strong()
-                        .color(TEXT),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(crate::theme::tonal_button("Ausblenden")).clicked() {
-                        app.update_dismissed = true;
-                    }
-                    if ui
-                        .add(crate::theme::primary_button("Zum Download"))
-                        .clicked()
-                    {
-                        crate::player::open_url(&info.url);
-                    }
-                });
-            });
-        });
+        .show(ui, add);
     ui.add_space(10.0);
 }
 

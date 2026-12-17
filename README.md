@@ -14,6 +14,8 @@ externen Player (mpv, sonst VLC, sonst das Standard-Programm des Systems).
 - Einstellungen für Tonspur, Untertitel, Anbieter, Autoplay, Nachtmodus
 - Sicherung als JSON-Datei (kompatibel zur Android-App), auch per Drag & Drop
 - Prüfung der Favoritenliste auf neue Folgen
+- Update-Check beim Start; ein Knopf lädt die neue Version und tauscht sie
+  automatisch gegen die laufende aus
 
 ## Download
 
@@ -22,6 +24,8 @@ Fertige Programme für Windows und Linux gibt es unter
 
 - `nova-windows-x86_64.zip` (Windows, enthält `nova.exe`)
 - `nova-linux-x86_64.tar.gz` (Linux)
+- `nova-windows-x86_64.exe` und `nova-linux-x86_64` (nur die Programmdatei,
+  für das automatische Update in der App)
 
 Die Dateien baut GitHub Actions bei jedem Tag `v*` automatisch. Ein Lauf von
 Hand startet den Workflow ohne Release.

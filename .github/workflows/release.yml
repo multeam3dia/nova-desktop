@@ -54,6 +54,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/nova LICENSE README.md dist/
+          cp target/release/nova dist/${{ matrix.asset }}
           tar -czf dist/${{ matrix.asset }}.tar.gz -C dist nova LICENSE README.md
           rm dist/nova dist/LICENSE dist/README.md
       - name: Packen (Windows)
@@ -62,6 +63,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/nova.exe, LICENSE, README.md dist/
+          Copy-Item target/release/nova.exe dist/${{ matrix.asset }}.exe
           Compress-Archive -Path dist/nova.exe, dist/LICENSE, dist/README.md -DestinationPath dist/${{ matrix.asset }}.zip
           Remove-Item dist/nova.exe, dist/LICENSE, dist/README.md
       - uses: actions/upload-artifact@v4
