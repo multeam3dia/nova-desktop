@@ -284,9 +284,9 @@ impl App {
         widgets::section_title(ui, "Player");
         widgets::hint(
             ui,
-            "Nova startet mpv oder VLC als externes Fenster. Ohne beides öffnet der Stream im Standard-Programm.",
+            "Nova nutzt mpv (unter Windows eingebettet im Nova-Fenster), sonst VLC oder das Standard-Programm. Fehlt mpv, fragt Nova beim Abspielen nach dem Pfad oder bietet die offizielle Download-Seite an.",
         );
-        widgets::hint(ui, &crate::player::backend_info());
+        widgets::hint(ui, &crate::player::backend_info_with(Some(&s.mpv_path)));
 
         if changed {
             self.commit_settings();

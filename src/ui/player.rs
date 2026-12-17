@@ -45,6 +45,10 @@ pub struct PlayerState {
     pub handle: Option<PlayerHandle>,
     pub backend: Option<Backend>,
     pub embedded: bool,
+    pub needs_player: bool,
+    pub force_fallback: bool,
+    pub mpv_input: String,
+    pub player_note: Option<String>,
     pub resume_ms: i64,
     pub last_save_ms: i64,
     pub ended: bool,
@@ -64,6 +68,10 @@ impl PlayerState {
             handle: None,
             backend: None,
             embedded: false,
+            needs_player: false,
+            force_fallback: false,
+            mpv_input: String::new(),
+            player_note: None,
             resume_ms: 0,
             last_save_ms: 0,
             ended: false,
@@ -288,6 +296,8 @@ impl App {
         p.attempt += 1;
         let run = p.attempt;
         p.resolve_started = true;
+        p.needs_player = false;
+        p.player_note = None;
         p.status = PlayStatus::Loading;
         p.ended = false;
         p.next_up = None;
@@ -330,7 +340,22 @@ impl App {
             .map(|p| !p.resolve_started)
             .unwrap_or(false);
         if need_start {
-            self.start_resolve(ctx);
+            // Vor dem Abspielen prüfen, ob mpv da ist. Sonst den Nutzer
+            // fragen (Pfad wählen, offizielle Seite öffnen oder ohne mpv).
+            let mpv_ok = crate::player::mpv_available(Some(&self.settings.mpv_path));
+            let forced = crate::player::backend_forced();
+            let fallback = self
+                .player
+                .as_ref()
+                .map(|p| p.force_fallback)
+                .unwrap_or(false);
+            if !forced && !mpv_ok && !fallback {
+                let p = self.player.as_mut().unwrap();
+                p.needs_player = true;
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                self.start_resolve(ctx);
+            }
         }
 
         // Ergebnis der Quellensuche
@@ -354,7 +379,7 @@ impl App {
                             subtitle_position: &settings.subtitle_position,
                             night_audio: settings.night_audio,
                         };
-                        match player::launch(&req, self.window_handle) {
+                        match player::launch(&req, self.window_handle, Some(&self.settings.mpv_path)) {
                             Ok(handle) => {
                                 let p = self.player.as_mut().unwrap();
                                 p.status = PlayStatus::Ready { stream };
@@ -484,6 +509,14 @@ impl App {
         let mut mark_seen = false;
         let mut start_next = false;
         let mut cancel_next = false;
+        let mut mpv_input = self
+            .player
+            .as_ref()
+            .map(|p| p.mpv_input.clone())
+            .unwrap_or_default();
+        let mut pick_path: Option<String> = None;
+        let mut open_download = false;
+        let mut fallback_now = false;
 
         {
             let p = self.player.as_ref().unwrap();
@@ -506,6 +539,56 @@ impl App {
             }
             ui.add_space(14.0);
 
+            if p.needs_player {
+                ui.label(
+                    RichText::new("mpv nicht gefunden")
+                        .size(20.0)
+                        .strong()
+                        .color(TEXT),
+                );
+                ui.add_space(4.0);
+                widgets::hint(
+                    ui,
+                    "Nova nutzt mpv für die Wiedergabe, den Fortschritt und Autoplay. Ist mpv schon installiert, wähle hier die Programmdatei oder den mpv-Ordner. Sonst lade mpv von der offiziellen Seite.",
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 160.0).max(200.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut mpv_input)
+                            .hint_text("Pfad zu mpv.exe oder zum mpv-Ordner")
+                            .desired_width(width),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        pick_path = Some(mpv_input.clone());
+                    }
+                    if ui.add(crate::theme::primary_button("Pfad übernehmen")).clicked() {
+                        pick_path = Some(mpv_input.clone());
+                    }
+                });
+                if let Some(note) = &p.player_note {
+                    widgets::hint(ui, note);
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add(crate::theme::tonal_button("mpv herunterladen (offizielle Seite)"))
+                        .clicked()
+                    {
+                        open_download = true;
+                    }
+                    if ui
+                        .add(crate::theme::tonal_button("Ohne mpv fortfahren"))
+                        .clicked()
+                    {
+                        fallback_now = true;
+                    }
+                });
+                widgets::hint(
+                    ui,
+                    "Ohne mpv läuft die Wiedergabe in VLC oder im Standard-Programm. Fortschritt und Autoplay brauchen mpv.",
+                );
+            } else {
             match &p.status {
                 PlayStatus::Loading => {
                     widgets::loading_box(ui, "Stream wird vorbereitet …");
@@ -643,11 +726,41 @@ impl App {
                     });
                 }
             }
+            }
         }
 
+        if let Some(p) = self.player.as_mut() {
+            p.mpv_input = mpv_input;
+        }
         if back {
             self.go_back();
             return;
+        }
+        if let Some(raw) = pick_path {
+            let trimmed = raw.trim().to_string();
+            if !trimmed.is_empty() && crate::player::mpv_available(Some(&trimmed)) {
+                self.settings.mpv_path = trimmed;
+                self.commit_settings();
+                if let Some(p) = self.player.as_mut() {
+                    p.mpv_input.clear();
+                    p.force_fallback = false;
+                    p.needs_player = false;
+                    p.player_note = None;
+                }
+                self.start_resolve(&ctx);
+            } else if let Some(p) = self.player.as_mut() {
+                p.player_note = Some("Unter diesem Pfad liegt keine mpv-Datei.".to_string());
+            }
+        }
+        if open_download {
+            crate::player::open_url(crate::player::MPV_DOWNLOAD_URL);
+        }
+        if fallback_now {
+            if let Some(p) = self.player.as_mut() {
+                p.force_fallback = true;
+                p.needs_player = false;
+            }
+            self.start_resolve(&ctx);
         }
         if retry_source {
             self.start_resolve(&ctx);

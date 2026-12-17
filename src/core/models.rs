@@ -361,6 +361,9 @@ pub struct Settings {
     pub subtitle_position: String,
     #[serde(default)]
     pub night_audio: bool,
+    /// Eigener Pfad zu mpv (Datei oder Ordner), wenn mpv nicht im PATH liegt.
+    #[serde(default)]
+    pub mpv_path: String,
     #[serde(default = "default_profile")]
     pub profile: String,
     #[serde(default = "default_profiles")]
@@ -415,6 +418,7 @@ impl Default for Settings {
             subtitle_outline: true,
             subtitle_position: default_subtitle_position(),
             night_audio: false,
+            mpv_path: String::new(),
             profile: default_profile(),
             profiles: default_profiles(),
             searches: Default::default(),
@@ -430,6 +434,7 @@ impl Settings {
 
     /// Describes the values that an old or hand-edited file may hold.
     pub fn normalized(mut self) -> Settings {
+        self.mpv_path = self.mpv_path.trim().to_string();
         if !Self::TRACKS.contains(&self.track.as_str()) {
             self.track = default_track();
         }

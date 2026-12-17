@@ -34,7 +34,9 @@ cargo run --release
 
 Für die Wiedergabe sollte `mpv` oder `vlc` installiert sein. Mit der
 Umgebungsvariable `NOVA_PLAYER` (`mpv`, `vlc` oder `system`) lässt sich der
-Player festlegen.
+Player festlegen. Fehlt `mpv` beim Abspielen, fragt Nova nach dem Pfad zur
+Programmdatei und bietet die offizielle Seite
+<https://mpv.io/installation/> für den Download an.
 
 ## Daten
 

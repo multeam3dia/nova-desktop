@@ -146,12 +146,42 @@ fn find_vlc() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// Findet den Player: `NOVA_PLAYER` hat Vorrang, sonst mpv, dann VLC, dann System.
-pub fn detect_backend() -> Backend {
+/// Sucht mpv: zuerst am eingestellten Pfad (Datei oder Ordner), dann wie üblich.
+pub fn find_mpv_with(custom: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        let chosen = PathBuf::from(raw);
+        if chosen.is_file() {
+            return Some(chosen);
+        }
+        if chosen.is_dir() {
+            for name in ["mpv.exe", "mpv"] {
+                let candidate = chosen.join(name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    find_mpv()
+}
+
+/// True, wenn mpv gefunden wurde (auch am eingestellten Pfad).
+pub fn mpv_available(custom: Option<&str>) -> bool {
+    find_mpv_with(custom).is_some()
+}
+
+/// True, wenn `NOVA_PLAYER` den Player fest vorgibt.
+pub fn backend_forced() -> bool {
+    env_override().is_some()
+}
+
+/// Findet den Player: `NOVA_PLAYER` hat Vorrang, sonst mpv (auch am
+/// eingestellten Pfad), dann VLC, dann System.
+pub fn detect_backend_with(mpv_path: Option<&str>) -> Backend {
     if let Some(forced) = env_override() {
         return forced;
     }
-    if find_mpv().is_some() {
+    if find_mpv_with(mpv_path).is_some() {
         Backend::Mpv
     } else if find_vlc().is_some() {
         Backend::Vlc
@@ -160,15 +190,38 @@ pub fn detect_backend() -> Backend {
     }
 }
 
+pub fn detect_backend() -> Backend {
+    detect_backend_with(None)
+}
+
 /// Kurzer Infotext für die Einstellungen.
-pub fn backend_info() -> String {
-    if find_mpv().is_some() {
-        "mpv gefunden".to_string()
-    } else if find_vlc().is_some() {
-        "VLC gefunden".to_string()
+pub fn backend_info_with(mpv_path: Option<&str>) -> String {
+    if let Some(path) = find_mpv_with(mpv_path) {
+        format!("mpv gefunden: {}", path.display())
+    } else if let Some(path) = find_vlc() {
+        format!("VLC gefunden: {}", path.display())
     } else {
         "Kein mpv oder VLC gefunden – Streams öffnen im Standard-Programm.".to_string()
     }
+}
+
+pub fn backend_info() -> String {
+    backend_info_with(None)
+}
+
+/// Offizielle Seite mit Anleitung und Downloads für mpv.
+pub const MPV_DOWNLOAD_URL: &str = "https://mpv.io/installation/";
+
+/// Öffnet eine Web-Adresse im Standard-Programm (ohne Shell).
+pub fn open_url(url: &str) {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = spawn_process(OsStr::new(program), &[url.to_string()]);
 }
 
 pub struct PlayerRequest<'a> {
@@ -246,10 +299,14 @@ impl Drop for PlayerHandle {
 /// Startet den Player. Fehler kommen als kurzer deutscher Text ohne Link.
 /// Mit `wid` läuft mpv eingebettet in diesem Fenster; VLC und das
 /// Standard-Programm öffnen immer ein eigenes Fenster.
-pub fn launch(req: &PlayerRequest, wid: Option<u64>) -> Result<PlayerHandle, String> {
-    let backend = detect_backend();
+pub fn launch(
+    req: &PlayerRequest,
+    wid: Option<u64>,
+    mpv_path: Option<&str>,
+) -> Result<PlayerHandle, String> {
+    let backend = detect_backend_with(mpv_path);
     match backend {
-        Backend::Mpv => launch_mpv_in(req, wid),
+        Backend::Mpv => launch_mpv_in(req, wid, mpv_path),
         Backend::Vlc => launch_vlc(req),
         Backend::System => launch_system(req),
     }
@@ -261,8 +318,12 @@ fn start_error() -> String {
 
 /// Startet mpv. Mit `wid` (Fenster-Handle) läuft das Bild eingebettet in
 /// diesem Fenster, ohne `wid` in einem eigenen Fenster.
-fn launch_mpv_in(req: &PlayerRequest, wid: Option<u64>) -> Result<PlayerHandle, String> {
-    let program = find_mpv().ok_or_else(start_error)?;
+fn launch_mpv_in(
+    req: &PlayerRequest,
+    wid: Option<u64>,
+    mpv_path: Option<&str>,
+) -> Result<PlayerHandle, String> {
+    let program = find_mpv_with(mpv_path).ok_or_else(start_error)?;
     let temp_dir = make_temp_dir().map_err(|_| start_error())?;
     let script_path = temp_dir.join("progress.lua");
     let progress_path = temp_dir.join("progress.txt");
@@ -657,6 +718,24 @@ mod tests {
         let own = build_mpv_args(&r, Path::new("s"), Path::new("p"), Path::new("e"), None);
         assert!(own.iter().any(|a| a == "--force-window=yes"));
         assert!(own.iter().all(|a| !a.starts_with("--wid=")));
+    }
+
+    #[test]
+    fn custom_mpv_path_is_found() {
+        let dir = std::env::temp_dir().join(format!("nova-mpv-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let fake = dir.join("mpv");
+        let _ = fs::write(&fake, "");
+        assert_eq!(
+            find_mpv_with(Some(fake.to_str().unwrap())),
+            Some(fake.clone())
+        );
+        assert_eq!(
+            find_mpv_with(Some(dir.to_str().unwrap())),
+            Some(fake.clone())
+        );
+        assert!(mpv_available(Some(fake.to_str().unwrap())));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
